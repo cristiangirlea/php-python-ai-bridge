@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Changed
+
+- The static analysis moves to ruff 0.17.6 (in `requirements-dev.txt` and its lock) and PHPStan 2.3.7. The CodeQL actions move to 4.39.4 and the Scorecard action to 2.6.0, each pinned to its release commit.
+
 ## [0.6.2] - 2026-11-25
 
 ### Added
