@@ -197,7 +197,7 @@ class WorkflowTests(unittest.TestCase):
         existing = [action(step) for step in steps(codeql)]
         self.assertEqual([action(step) for step in found], [
             next(value for value in existing if value.startswith("actions/checkout@")),
-            "ossf/scorecard-action@fa7117db83c52d787ae5a89f350999701505d78e # v2.5.0",
+            "ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0",
             next(value for value in existing if value.startswith("github/codeql-action/analyze@"))
             .replace("/analyze@", "/upload-sarif@"),
         ])
@@ -830,6 +830,10 @@ jobs:  # the jobs
         self.assertIn("    permissions:\n      contents: read\n      security-events: write\n", text)
         self.assertEqual(text.count("security-events: write"), 1)
         self.assertIn("languages: python, actions\n", text)
+        # init and analyze are one release; an update that moves only one of them must fail here.
+        pins = {re.sub(r"/(init|analyze)@", "@", action(step)) for step in steps(text)
+                if action(step).startswith(("github/codeql-action/init@", "github/codeql-action/analyze@"))}
+        self.assertEqual(len(pins), 1, pins)
 
 
 if __name__ == "__main__":
