@@ -12,8 +12,53 @@ permissions:
 # The repository is public, so every job runs on GitHub's hosted runners, which GitHub does not meter for public
 # repositories and which are disposable: a fork's pull request runs its own code on a runner that is thrown away.
 jobs:
+  # A change to documentation Markdown alone builds and tests nothing; anything unclear counts as code.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          # Top-level Markdown counts only when export-ignored: a test pins the Composer archive's entries.
+          # The docs/ pages that tests read count as code.
+          # --no-renames shows both sides of a rename; -z keeps every name unquoted and whole.
+          code=true
+          case "$EVENT" in
+            pull_request) range="$BASE...$HEAD" ;;
+            push) range="$BEFORE..$AFTER" ;;
+            *) range="" ;;
+          esac
+          list="$RUNNER_TEMP/changed"
+          if [ -n "$range" ] && git -c core.quotePath=false diff --no-renames --name-only -z "$range" > "$list" && [ -s "$list" ]; then
+            code=false
+            while IFS= read -r -d '' f; do
+              case "$f" in
+                AGENTS.md | CLAUDE.md | CONTRIBUTING.md | SECURITY.md) ;;
+                docs/mcp.md | docs/protocol.md | docs/testing.md) code=true ;;
+                docs/*.md) ;;
+                *) code=true ;;
+              esac
+            done < "$list"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "changes beyond documentation Markdown: $code"
+
   php:
     name: PHP ${{ matrix.php }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     strategy:
@@ -58,6 +103,8 @@ jobs:
 
   mcp:
     name: MCP server
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
@@ -115,6 +162,8 @@ jobs:
   # The images publish.yml pushes, built for this runner's platform only and never pushed.
   images:
     name: Worker images (${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -196,6 +245,8 @@ jobs:
 
   drills:
     name: Failure drills and alert rules
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
@@ -217,11 +268,22 @@ jobs:
   # Keep the required branch-protection check stable as the matrix changes.
   deterministic:
     if: always()
-    needs: [php, mcp, images, drills]
+    needs: [changes, php, mcp, images, drills]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
+      - name: The changes job decided
+        if: needs.changes.result != 'success' || (needs.changes.outputs.code != 'true' && needs.changes.outputs.code != 'false')
+        env:
+          RESULT: ${{ needs.changes.result }}
+        run: |
+          echo "The changes job did not decide (result: $RESULT); failing closed."
+          exit 1
+      - name: Documentation only, nothing to build or test
+        if: needs.changes.outputs.code == 'false'
+        run: echo "This change touches only documentation Markdown; the build and tests are skipped."
       - name: Require every supported PHP version, the MCP server, images and drills to pass
+        if: needs.changes.outputs.code == 'true'
         env:
           MATRIX_RESULT: ${{ needs.php.result }}
           MCP_RESULT: ${{ needs.mcp.result }}
