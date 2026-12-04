@@ -296,7 +296,9 @@ class WorkflowTests(unittest.TestCase):
         image = tests["images"]
         self.assertIn("name: Worker images (${{ matrix.arch }})", image)
         self.assertEqual(image[image.index("strategy:"):image.index("steps:")], IMAGE_MATRIX)
-        self.assertFalse(any(line.startswith("if:") for line in image[:image.index("steps:")]))
+        # Skipped only for a documentation-only change.
+        self.assertEqual([line for line in image[:image.index("steps:")] if line.startswith("if:")],
+                         ["if: needs.changes.outputs.code == 'true'"])
         self.assertEqual(set(publish), {"quality", "build-amd64", "build-arm64", "publish"})
         expected_checks = job_steps((REPO / ".github/workflows/tests.yml").read_text(encoding="utf-8"), "images")[-3:]
         expected_checks = [[line.replace("bridge-worker-onnx:ci", '"$IMAGE-onnx@$ONNX_DIGEST"')
@@ -645,14 +647,14 @@ jobs:  # the jobs
 
     def test_the_gate_requires_the_image_builds(self):
         found = jobs((REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8"), "tests.yml")
-        self.assertIn("needs: [php, mcp, images, drills]", found["deterministic"])
+        self.assertIn("needs: [changes, php, mcp, images, drills]", found["deterministic"])
         self.assertIn("if: always()", found["deterministic"])
         self.assertIn("IMAGES_RESULT: ${{ needs.images.result }}", found["deterministic"])
         self.assertTrue(any('"$IMAGES_RESULT" = success' in line for line in found["deterministic"]))
 
     def test_the_required_mcp_job_runs_instance_routing_and_hard_crash_recovery(self):
         found = jobs((REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8"))
-        self.assertIn("needs: [php, mcp, images, drills]", found["deterministic"])
+        self.assertIn("needs: [changes, php, mcp, images, drills]", found["deterministic"])
         self.assertIn("run: sh scripts/ha_check.sh", found["mcp"])
         self.assertTrue(any("--profile ha config -q" in line for line in found["mcp"]))
 
