@@ -118,8 +118,8 @@ Path-scoped detail is in `.claude/rules/`.
   their own commits.
 - Commit messages as `CONTRIBUTING.md` says (`feat: add ...`, `fix: reject ...`, `test: cover ...`), one
   logical change per commit, no emoji and no AI attribution anywhere (no `Co-Authored-By`, no "Generated
-  with", in commits, PR text, comments or docs). Commits are `Cristian Girlea <cristiangirlea@gmail.com>`:
-  check `git config user.email` first.
+  with", in commits, PR text, comments or docs). Commits carry the account's no-reply address,
+  `cristiangirlea@users.noreply.github.com`: check `git config user.email` first.
 - Tests first, seen failing. Files are LF (`.gitattributes`). Secrets are never read, printed or
   committed. Small diffs: don't restyle what you didn't change. Not sure? Ask, with one proposal.
 - **Changelog and releases.** `CHANGELOG.md` follows Keep a Changelog. A change users get has its
