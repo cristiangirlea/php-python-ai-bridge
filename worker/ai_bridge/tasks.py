@@ -682,13 +682,15 @@ def _merge(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _redact_text(text: str, entities: list[str], min_score: float, model_dir: str,
-                 progress: Progress | None) -> dict[str, Any]:
+                 progress: Progress | None, scanned: Callable[[], None] | None = None) -> dict[str, Any]:
     """One text's masked copy and its spans. The model reads the text only when given a progress to report to."""
     candidates = []
     for priority, (label, find, score) in enumerate(RULES):
         for start, end in find(text):
             candidates.append({"start": start, "end": end, "label": label, "source": "rule:" + label.lower(),
                                "score": score, "priority": priority})
+    if scanned is not None:
+        scanned()
     if progress is not None:
         candidates.extend(_ner(text, entities, min_score, model_dir, progress))
     spans = _merge(candidates)
@@ -717,9 +719,9 @@ def _redact(payload: dict[str, Any], backend: str, model_dir: str, progress: Pro
                                                   (lambda *_: None) if ran_model else None))
             progress(index + 1, len(texts))
     else:
-        if not ran_model:
-            progress(0, 1)
-        result.update(_redact_text(payload["text"], entities, min_score, model_dir, progress if ran_model else None))
+        # A rules-only job reports its start once the rules have read the text, so 0 of 1 means only masking is left.
+        result.update(_redact_text(payload["text"], entities, min_score, model_dir, progress if ran_model else None,
+                                   None if ran_model else lambda: progress(0, 1)))
         if not ran_model:
             progress(1, 1)
     # Counted as the server encodes it, where each non-ASCII character is its escape.

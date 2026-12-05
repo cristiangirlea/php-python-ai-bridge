@@ -275,7 +275,7 @@ def main():
     for body in [{"text": ""}, {"text": "x", "entities": ["MISC"]}, {"text": "x", "min_score": 2},
                  {"text": "x", "min_score": None}, {"text": "x", "entities": None}, {"text": "x", "entities": [["PER"]]},
                  {"text": "x", "texts": ["x"]}, {"texts": []}, {"texts": "x"}, {"texts": ["x"] * 33}, {"texts": ["x", " "]},
-                 {"texts": None}, {"text": None, "texts": ["x"]}, {"texts": ["x"], "entities": None}, {}]:
+                 {"texts": None}, {"texts": {"0": "x"}}, {"text": None, "texts": ["x"]}, {"texts": ["x"], "entities": None}, {}]:
         try:
             request("/redact", body)
         except HTTPError as error:

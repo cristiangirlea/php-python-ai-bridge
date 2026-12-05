@@ -50,7 +50,9 @@ $handler = static function () use ($client, &$handled): void {
                 ) {
                     throw new InvalidArgumentException('Invalid redact input');
                 }
-                if (is_array($body['texts'] ?? null)) {
+                // An object with numeric keys decodes to the same PHP array as a list; only a JSON array is one.
+                $strict = json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
+                if (is_array($body['texts'] ?? null) && $strict instanceof stdClass && is_array($strict->texts ?? null)) {
                     $job = $client->submitRedactBatch($body['texts'], $entities, (float) $minScore);
                 } elseif (is_string($body['text'] ?? null)) {
                     $job = $client->submitRedact($body['text'], $entities, (float) $minScore);

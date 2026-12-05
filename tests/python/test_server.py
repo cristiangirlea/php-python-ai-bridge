@@ -2385,3 +2385,65 @@ class ReplyTimeoutTests(unittest.TestCase):
         self.assertIn(b" 202 ", written[0].split(b"\r\n")[0])
         self.assertIsNone(handler._status)
         self.assertTrue(handler.close_connection)
+
+
+class ResultBudgetHttpTests(unittest.TestCase):
+    """The largest redact result the worker keeps still fits the response a client reads, under the longest job id."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = BridgeServer(("127.0.0.1", 0), TOKEN, Settings(instance_id="a" * 16))
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.thread.join()
+        cls.server.server_close()
+
+    def exchange(self, method, path, body=None):
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=10)
+        try:
+            connection.request(method, path, body, {"Authorization": "Bearer " + TOKEN,
+                                                    "Content-Type": "application/json"})
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def finished(self, texts):
+        """(job, raw): the finished job and the raw body of the GET that returned it."""
+        status, raw = self.exchange("POST", "/v1/jobs", json.dumps({"task": "redact", "input": {"texts": texts}}))
+        self.assertEqual(status, 202)
+        job = json.loads(raw)
+        self.assertRegex(job["id"], r"^a{16}-[a-f0-9]{32}$")
+        deadline = time.monotonic() + 60
+        while job["status"] not in jobs.TERMINAL:
+            self.assertLess(time.monotonic(), deadline, "the batch did not finish")
+            time.sleep(0.01)
+            status, raw = self.exchange("GET", "/v1/jobs/" + job["id"])
+            self.assertEqual(status, 200)
+            job = json.loads(raw)
+        return job, raw
+
+    # The result opens with 45 bytes and closes with 2, each entry puts 22 around its text and a comma follows all
+    # but the last: 47 + 6 * 22 + 5 = 184. "é" is 6 bytes as \u00e9 and "x" is 1, so the texts take
+    # 5 * 8192 * 6 + 2000 * 6 + 3176 = 260936, and 184 + 260936 = 261120.
+    FULL = ["é" * 8192] * 5 + ["é" * 2000 + "x" * 3176]
+
+    def test_a_batch_result_of_exactly_the_budget_is_returned_within_the_response_limit(self):
+        job, raw = self.finished(self.FULL)
+        self.assertEqual((job["status"], job["error"]), ("succeeded", None))
+        start = raw.index(b'"result":') + len(b'"result":')
+        encoded = raw[start:raw.index(b',"error":', start)]
+        self.assertEqual(len(encoded), 261120)
+        self.assertEqual(json.loads(encoded), {"model": "rules-only-not-a-model",
+                                               "results": [{"text": text, "spans": []} for text in self.FULL]})
+        self.assertLessEqual(len(raw), 262144)
+
+    def test_a_batch_result_one_byte_over_the_budget_fails_as_result_too_large(self):
+        job, raw = self.finished(self.FULL[:5] + [self.FULL[5] + "x"])
+        self.assertEqual((job["status"], job["result"]), ("failed", None))
+        self.assertEqual(job["error"], {"code": "result_too_large", "message": "Task did not complete"})
+        self.assertIn(b'"result":null', raw)

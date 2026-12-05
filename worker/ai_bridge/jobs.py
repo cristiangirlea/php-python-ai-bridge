@@ -710,7 +710,8 @@ class JobStore:
         if kind == "result":
             self._finish(job, "succeeded", result=value)
         else:
-            self._finish(job, "failed", code=value if value in TASK_ERRORS else "task_failed")
+            # The type first: comparing would run whatever equality the child's object defines.
+            self._finish(job, "failed", code=value if type(value) is str and value in TASK_ERRORS else "task_failed")
         if worker.served >= self.settings.max_jobs:
             self._retire(worker, stop=True)
         return True
