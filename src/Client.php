@@ -117,6 +117,38 @@ final class Client
         if (trim($text) === '' || self::codePoints($text) > self::MAX_TEXT_CHARACTERS) {
             throw new \InvalidArgumentException('Expected 1-' . self::MAX_TEXT_CHARACTERS . ' characters of text');
         }
+        self::redactOptions($entities, $minScore);
+        return $this->submit('redact', ['text' => $text, 'entities' => $entities, 'min_score' => $minScore], $timeoutMs, $idempotencyKey);
+    }
+
+    /**
+     * Redacts 1-MAX_TEXTS texts in one job, each as submitRedact() would; read the job with RedactBatchResult. The
+     * worker fails a job whose result would outgrow a response as result_too_large: send fewer texts per job.
+     *
+     * @param array<mixed> $texts
+     * @param array<mixed> $entities
+     */
+    public function submitRedactBatch(array $texts, array $entities = ['PER'], float $minScore = 0.85, int $timeoutMs = 30000, ?string $idempotencyKey = null): Job
+    {
+        if (!array_is_list($texts) || count($texts) < 1 || count($texts) > self::MAX_TEXTS) {
+            throw new \InvalidArgumentException('Expected 1-' . self::MAX_TEXTS . ' texts');
+        }
+        if (self::textBytes($texts, 'Texts') > self::MAX_TOTAL_BYTES) {
+            throw new \InvalidArgumentException('Texts must total at most ' . self::MAX_TOTAL_BYTES . ' bytes');
+        }
+        foreach ($texts as $text) {
+            // textBytes() has already refused anything but a string; the repeat is for static analysis.
+            if (!is_string($text) || self::codePoints($text) > self::MAX_TEXT_CHARACTERS) {
+                throw new \InvalidArgumentException('Each text must contain at most ' . self::MAX_TEXT_CHARACTERS . ' characters');
+            }
+        }
+        self::redactOptions($entities, $minScore);
+        return $this->submit('redact', ['texts' => $texts, 'entities' => $entities, 'min_score' => $minScore], $timeoutMs, $idempotencyKey);
+    }
+
+    /** @param array<mixed> $entities */
+    private static function redactOptions(array $entities, float $minScore): void
+    {
         foreach ($entities as $entity) {
             if (!is_string($entity)) {
                 throw new \InvalidArgumentException('entities must be distinct labels among PER, ORG and LOC');
@@ -130,7 +162,6 @@ final class Client
         if (!is_finite($minScore) || $minScore < 0 || $minScore > 1) {
             throw new \InvalidArgumentException('minScore must be between 0 and 1');
         }
-        return $this->submit('redact', ['text' => $text, 'entities' => $entities, 'min_score' => $minScore], $timeoutMs, $idempotencyKey);
     }
 
     /** Counts Unicode code points without ext-mbstring: bytes minus UTF-8 continuation bytes. */

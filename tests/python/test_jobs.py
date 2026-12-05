@@ -133,6 +133,22 @@ class ValidationTests(unittest.TestCase):
             with self.subTest(payload=str(payload)[:60]), self.assertRaises(InvalidInput):
                 validate("redact", payload)
 
+    def test_valid_redact_batch(self):
+        for payload in [{"texts": ["hello"]}, {"texts": ["x"] * 32}, {"texts": ["y" * 8000] * 25},
+                        {"texts": ["hello", "x@y.io"], "entities": ["PER", "ORG"], "min_score": 0.5},
+                        {"texts": ["hello"], "entities": []}]:
+            with self.subTest(payload=str(payload)[:60]):
+                self.assertEqual(validate("redact", payload), payload)
+
+    def test_redact_batch_invalid_contracts(self):
+        for payload in [{"text": "x", "texts": ["x"]}, {"entities": ["PER"]}, {"texts": []}, {"texts": ["x"] * 33},
+                        {"texts": "x"}, {"texts": {"0": "x"}}, {"texts": [1]}, {"texts": ["x", " "]},
+                        {"texts": ["x" * 8193]}, {"texts": ["y" * 8000] * 26}, {"texts": ["\ud800"]},
+                        {"texts": ["x"], "extra": 1}, {"texts": ["x"], "entities": ["MISC"]},
+                        {"texts": ["x"], "min_score": 2}]:
+            with self.subTest(payload=str(payload)[:60]), self.assertRaises(InvalidInput):
+                validate("redact", payload)
+
     def test_tests_are_disabled_by_default(self):
         with self.assertRaises(InvalidInput):
             validate("test.crash", {})
@@ -695,6 +711,181 @@ class NerPassesTests(unittest.TestCase):
         self.assertIn("Xenova/bert-base-NER-uncased:int8", result["model"])
 
 
+class RedactBatchTests(unittest.TestCase):
+    """A batch is each text redacted on its own: one entry per text in input order, offsets in that text's own
+    code points, and a result no client could read refused instead of returned."""
+
+    SPAN = {"start": 5, "end": 11, "label": "EMAIL", "source": "rule:email", "score": 1.0}
+
+    @staticmethod
+    def redact(texts, **options):
+        return execute("redact", {"texts": texts, **options}, "lexical", "", lambda *_: None)
+
+    def test_results_keep_input_order_and_each_text_its_own_offsets(self):
+        result = self.redact(["café: x@y.io", "The weather is nice today.", "host 10.0.0.1 and card 4111 1111 1111 1111"])
+        self.assertEqual(list(result), ["model", "results"])
+        self.assertEqual(result["model"], "rules-only-not-a-model")
+        self.assertEqual([entry["text"] for entry in result["results"]],
+                         ["café: [EMAIL]", "The weather is nice today.", "host [IPV4] and card [CARD]"])
+        self.assertEqual([[(span["start"], span["end"], span["label"]) for span in entry["spans"]]
+                          for entry in result["results"]],
+                         [[(6, 12, "EMAIL")], [], [(5, 13, "IPV4"), (23, 42, "CARD")]])
+
+    def test_each_entry_is_what_a_single_text_job_returns(self):
+        texts = ["Mail a.b+c@example.co.uk now", "clean", "tel +44 20 7946 0958 or fe80::1"]
+        options = {"entities": ["PER", "ORG"], "min_score": 0.5}
+        batch = self.redact(texts, **options)
+        self.assertEqual(len(batch["results"]), 3)
+        for text, entry in zip(texts, batch["results"]):
+            with self.subTest(text=text):
+                self.assertEqual(list(entry), ["text", "spans"])
+                self.assertEqual({"model": batch["model"], **entry},
+                                 execute("redact", {"text": text, **options}, "lexical", "", lambda *_: None))
+
+    def test_one_text_still_returns_the_results_form(self):
+        self.assertEqual(self.redact(["mail x@y.io"]), {"model": "rules-only-not-a-model",
+                                                         "results": [{"text": "mail [EMAIL]", "spans": [self.SPAN]}]})
+
+    def test_the_single_text_result_is_unchanged(self):
+        result = execute("redact", {"text": "mail x@y.io"}, "lexical", "", lambda *_: None)
+        self.assertEqual(json.dumps(result), '{"model": "rules-only-not-a-model", "text": "mail [EMAIL]", "spans": '
+                         '[{"start": 5, "end": 11, "label": "EMAIL", "source": "rule:email", "score": 1.0}]}')
+
+    def test_progress_counts_the_texts_of_the_batch(self):
+        events = []
+        self.assertEqual(len(execute("redact", {"texts": ["a", "x@y.io", "c"]}, "lexical", "",
+                                     lambda completed, total: events.append((completed, total)))["results"]), 3)
+        self.assertEqual(events, [(0, 3), (1, 3), (2, 3), (3, 3)])
+
+    def test_the_model_reads_every_text_of_a_batch(self):
+        tokenizers = {}
+
+        def load(directory, max_length, stride=0):
+            # One tokenizer per model for the whole job, as the loaded-model cache gives.
+            name = Path(directory).name
+            return tokenizers.setdefault(name, NerPassesTests.Tokenizer()), name, set()
+
+        # A capital inside each text keeps it from a second, title-cased reading.
+        texts = ["the 2PM call is with rahim", "it is 2PM now", "at 9AM ask Nadia"]
+        events = []
+        with patch.object(tasks, "_onnx", side_effect=load), \
+                patch.object(tasks, "_probabilities", NerPassesTests.probabilities):
+            result = execute("redact", {"texts": texts}, "onnx", "/models",
+                             lambda completed, total: events.append((completed, total)))
+        self.assertEqual(result["model"], tasks.MODEL_NAMES["onnx"]["redact"])
+        self.assertEqual([entry["text"] for entry in result["results"]],
+                         ["the 2PM call is with [PER]", "it is 2PM now", "at 9AM ask [PER]"])
+        self.assertEqual([[(span["start"], span["end"], span["source"]) for span in entry["spans"]]
+                          for entry in result["results"]], [[(21, 26, "model:PER")], [], [(11, 16, "model:PER")]])
+        self.assertEqual({name: tokenizer.texts for name, tokenizer in tokenizers.items()},
+                         {"redact": texts, "redact-uncased": texts})
+        # Whole texts, not the windows of each: the count never restarts or goes backwards.
+        self.assertEqual(events, [(0, 3), (1, 3), (2, 3), (3, 3)])
+
+    def test_an_onnx_batch_without_entities_is_rules_only_and_loads_no_model(self):
+        events = []
+        # A missing model directory proves no model is loaded on this path.
+        result = execute("redact", {"texts": ["mail x@y.io", "clean"], "entities": []}, "onnx", "/missing-model",
+                         lambda completed, total: events.append((completed, total)))
+        self.assertEqual(result, {"model": tasks.MODEL_NAMES["lexical"]["redact"],
+                                  "results": [{"text": "mail [EMAIL]", "spans": [self.SPAN]},
+                                              {"text": "clean", "spans": []}]})
+        self.assertEqual(events, [(0, 2), (1, 2), (2, 2)])
+
+    def test_the_densest_single_text_at_the_limit_fits_the_result_budget(self):
+        # The shortest span a rule finds is a three-character IPv6 address, and an astral separator is the
+        # character that costs most once escaped: 12 bytes for one of the 8192.
+        text = "::1\U0001F600" * 2048
+        result = execute("redact", {"text": text}, "lexical", "", lambda *_: None)
+        self.assertEqual((len(text), len(result["spans"])), (8192, 2048))
+        size = len(json.dumps(result, separators=(",", ":")))
+        self.assertEqual(size, 187915)
+        self.assertLessEqual(size, tasks.MAX_RESULT_BYTES)
+
+    def test_a_result_is_refused_from_the_first_byte_over_the_budget(self):
+        for payload in [{"text": "mail x@y.io"}, {"texts": ["mail x@y.io", "clean"]}]:
+            size = len(json.dumps(execute("redact", payload, "lexical", "", lambda *_: None), separators=(",", ":")))
+            with self.subTest(payload=payload):
+                with patch.object(tasks, "MAX_RESULT_BYTES", size):
+                    execute("redact", payload, "lexical", "", lambda *_: None)
+                with patch.object(tasks, "MAX_RESULT_BYTES", size - 1), self.assertRaises(tasks.ResultTooLarge):
+                    execute("redact", payload, "lexical", "", lambda *_: None)
+
+    def test_a_batch_whose_result_no_client_could_read_is_refused(self):
+        # 8192 astral characters come back as 98304 bytes of escapes: two such texts fit, three do not.
+        self.assertEqual(len(self.redact(["\U0001F600" * 8192] * 2)["results"]), 2)
+        with self.assertRaises(tasks.ResultTooLarge):
+            self.redact(["\U0001F600" * 8192] * 3)
+
+    def rules_only_progress(self, backend, **options):
+        """(seen, events): the progress reported by the time the rules read the text, and by the end of the job."""
+        seen, events = [], []
+
+        def find(text):
+            seen.append(list(events))
+            return iter([(5, 11)])
+
+        with patch.object(tasks, "RULES", (("EMAIL", find, 1.0),)):
+            result = execute("redact", {"text": "mail x@y.io", **options}, backend, "/missing-model",
+                             lambda completed, total: events.append((completed, total)))
+        self.assertEqual(result["text"], "mail [EMAIL]")
+        return seen, events
+
+    def test_a_rules_only_single_text_reports_its_start_after_the_rules_have_read_it(self):
+        for backend, options in (("lexical", {}), ("onnx", {"entities": []})):
+            with self.subTest(backend=backend):
+                self.assertEqual(self.rules_only_progress(backend, **options), ([[]], [(0, 1), (1, 1)]))
+
+    @staticmethod
+    def models(probabilities):
+        def load(directory, max_length, stride=0):
+            return NerPassesTests.Tokenizer(), Path(directory).name, set()
+
+        return patch.object(tasks, "_onnx", side_effect=load), patch.object(tasks, "_probabilities", probabilities)
+
+    def test_a_single_text_the_model_marks_at_every_other_character_is_refused(self):
+        # 4096 one-letter names, each its own span of about 74 bytes: some 300 thousand bytes of spans alone.
+        text = "A " * 4096
+        validate("redact", {"text": text})
+        load, probabilities = self.models(NerPassesTests.probabilities)
+        with load, probabilities:
+            with patch.object(tasks, "MAX_RESULT_BYTES", 10 ** 6):
+                result = execute("redact", {"text": text}, "onnx", "/models", lambda *_: None)
+            self.assertEqual((len(text), len(result["spans"])), (8192, 4096))
+            self.assertGreater(len(json.dumps(result, separators=(",", ":"))), tasks.MAX_RESULT_BYTES)
+            with self.assertRaises(tasks.ResultTooLarge):
+                execute("redact", {"text": text}, "onnx", "/models", lambda *_: None)
+
+    def test_entities_and_min_score_reach_every_text_of_a_model_batch(self):
+        tags = {"Priya": ("B-PER", 0.6), "Acme": ("B-ORG", 0.95), "Oslo": ("B-LOC", 0.99)}
+
+        def tagged(session, names, window):
+            rows = []
+            for start, end in window.offsets:
+                label, score = tags.get(window.text[start:end], ("O", 0.99))
+                rows.append([score if name == label else 0.0 for name in tasks.NER_LABELS])
+            return rows
+
+        texts = ["Priya joined Acme in Oslo", "Acme hired Priya", "Oslo called Priya at Acme"]
+        # Each option alone changes every text, so neither can be the default for any of them.
+        for options, masked in (
+                ({}, texts),
+                ({"entities": ["PER", "ORG"]}, ["Priya joined [ORG] in Oslo", "[ORG] hired Priya", "Oslo called Priya at [ORG]"]),
+                ({"min_score": 0.5}, ["[PER] joined Acme in Oslo", "Acme hired [PER]", "Oslo called [PER] at Acme"]),
+                ({"entities": ["PER", "ORG"], "min_score": 0.5},
+                 ["[PER] joined [ORG] in Oslo", "[ORG] hired [PER]", "Oslo called [PER] at [ORG]"])):
+            load, probabilities = self.models(tagged)
+            with self.subTest(options=options), load, probabilities:
+                batch = execute("redact", {"texts": texts, **options}, "onnx", "/models", lambda *_: None)
+                self.assertEqual([entry["text"] for entry in batch["results"]], masked)
+                for text, entry in zip(texts, batch["results"]):
+                    self.assertEqual({"model": batch["model"], **entry},
+                                     execute("redact", {"text": text, **options}, "onnx", "/models", lambda *_: None))
+        self.assertEqual([[(span["source"], span["score"]) for span in entry["spans"]] for entry in batch["results"]],
+                         [[("model:PER", 0.6), ("model:ORG", 0.95)], [("model:ORG", 0.95), ("model:PER", 0.6)],
+                          [("model:PER", 0.6), ("model:ORG", 0.95)]])
+
+
 class ModelNameTests(unittest.TestCase):
     """Every result names its model from one table, which the MCP server's table is checked against."""
 
@@ -822,6 +1013,52 @@ class JobsTests(unittest.TestCase):
         self.assertEqual(done["status"], "succeeded")
         self.assertEqual(done["result"]["text"], "call [PHONE]")
         self.assertEqual(done["progress"], {"completed": 1, "total": 1})
+
+    def test_a_redact_batch_through_the_store_reports_progress_across_the_batch(self):
+        done = self.wait(self.store.submit("redact", {"texts": ["call 555 123 4567", "nothing here", "x@y.io"]})["id"])
+        self.assertEqual(done["status"], "succeeded")
+        self.assertEqual([entry["text"] for entry in done["result"]["results"]],
+                         ["call [PHONE]", "nothing here", "[EMAIL]"])
+        self.assertEqual(done["progress"], {"completed": 3, "total": 3})
+
+    def test_a_redact_result_no_client_could_read_fails_as_result_too_large(self):
+        done = self.wait(self.store.submit("redact", {"texts": ["\U0001F600" * 8192] * 3})["id"])
+        self.assertEqual((done["status"], done["result"]), ("failed", None))
+        self.assertEqual(done["error"], {"code": "result_too_large", "message": "Task did not complete"})
+        self.assertEqual(self.store.snapshot()["jobs"]["default", "redact", "failed"], 1)
+        # The task's failure, not the child's: the same child takes the next job.
+        self.assertEqual(self.wait(self.store.submit("redact", {"text": "x@y.io"})["id"])["result"]["text"], "[EMAIL]")
+
+    def test_the_densest_single_text_at_the_limit_succeeds_through_the_store(self):
+        done = self.wait(self.store.submit("redact", {"text": "::1\U0001F600" * 2048})["id"])
+        self.assertEqual(done["status"], "succeeded")
+        self.assertEqual(len(done["result"]["spans"]), 2048)
+        # The whole status response as the server encodes it, envelope included.
+        self.assertLessEqual(len(json.dumps(done, separators=(",", ":"))), 262144)
+
+    def test_only_a_fixed_error_code_from_a_child_reaches_the_job(self):
+        running = self.store.submit("test.delay", {"seconds": 2})
+        self.wait(running["id"], {"running"})
+        with self.store._lock:
+            worker = self.store._active[running["id"]]
+            self.store._drain_message(worker, (running["id"], "error", "RuntimeError: secret at /srv/models"))
+        self.assertEqual(self.store.get(running["id"])["error"],
+                         {"code": "task_failed", "message": "Task did not complete"})
+
+    def test_an_error_value_from_a_child_that_is_not_a_string_is_task_failed(self):
+        class Unequal:
+            def __eq__(self, other):
+                raise RuntimeError("compared")
+
+        for value in (["result_too_large"], {"result_too_large": 1}, None, Unequal()):
+            with self.subTest(value=type(value).__name__):
+                running = self.store.submit("test.delay", {"seconds": 2})
+                self.wait(running["id"], {"running"})
+                with self.store._lock:
+                    self.store._drain_message(self.store._active[running["id"]], (running["id"], "error", value))
+                failed = self.store.get(running["id"])
+                self.assertEqual((failed["status"], failed["result"], failed["error"]),
+                                 ("failed", None, {"code": "task_failed", "message": "Task did not complete"}))
 
     def test_input_and_snapshot_are_copied(self):
         payload = {"seconds": 0, "value": {"name": "before"}}
@@ -1296,6 +1533,31 @@ class JobsTests(unittest.TestCase):
                 rerun =reopened.submit("test.delay", {"seconds": 0, "value": "rerun"}, idempotency_key="kept-key")
                 self.assertNotEqual(rerun["id"], kept["id"])
                 self.assertEqual(self.wait_for(reopened, rerun["id"])["result"], {"value": "rerun"})
+            finally:
+                reopened.close()
+
+    def test_reopen_keeps_a_redact_batch_result_and_a_result_too_large_failure(self):
+        self.store.close()
+        with tempfile.TemporaryDirectory() as state_dir:
+            first = JobStore(Settings(concurrency=1, state_dir=state_dir))
+            try:
+                batch = self.wait_for(first, first.submit("redact", {"texts": ["mail x@y.io", "clean"]})["id"], timeout=30)
+                refused = self.wait_for(first, first.submit("redact", {"texts": ["\U0001F600" * 8192] * 3})["id"],
+                                        timeout=30)
+                self.assertEqual((batch["status"], refused["status"]), ("succeeded", "failed"))
+            finally:
+                first.close()
+            reopened = JobStore(Settings(concurrency=1, state_dir=state_dir))
+            try:
+                kept = reopened.get(batch["id"])
+                self.assertEqual((kept["status"], kept["error"]), ("succeeded", None))
+                self.assertEqual(kept["result"], {"model": "rules-only-not-a-model", "results": [
+                    {"text": "mail [EMAIL]", "spans": [{"start": 5, "end": 11, "label": "EMAIL", "source": "rule:email",
+                                                        "score": 1.0}]},
+                    {"text": "clean", "spans": []}]})
+                failed = reopened.get(refused["id"])
+                self.assertEqual((failed["status"], failed["result"]), ("failed", None))
+                self.assertEqual(failed["error"], {"code": "result_too_large", "message": "Task did not complete"})
             finally:
                 reopened.close()
 
