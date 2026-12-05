@@ -140,9 +140,35 @@ class HttpTests(unittest.TestCase):
                      '{"task":"embed","input":{"texts":[]}}',
                      '{"task":"embed","input":{"texts":["x"],"query":"x"}}',
                      '{"task":"redact","input":{"text":""}}',
-                     '{"task":"redact","input":{"text":"x","entities":["MISC"]}}']:
+                     '{"task":"redact","input":{"text":"x","entities":["MISC"]}}',
+                     '{"task":"redact","input":{"texts":[]}}',
+                     '{"task":"redact","input":{"texts":"x"}}',
+                     '{"task":"redact","input":{"texts":["x",""]}}',
+                     '{"task":"redact","input":{"text":"x","texts":["x"]}}',
+                     '{"task":"redact","input":{"entities":["PER"]}}',
+                     '{"task":"redact","input":{"texts":["x"],"min_score":2}}',
+                     '{"task":"redact","input":{"texts":' + json.dumps(["x"] * 33) + '}}']:
             with self.subTest(body=body):
                 self.assertEqual(self.request("POST", "/v1/jobs", body, self.auth())[0], 400)
+
+    def test_a_redact_batch_returns_one_entry_per_text_in_order(self):
+        body = json.dumps({"task": "redact", "input": {"texts": ["café: x@y.io", "nothing here", "host 10.0.0.1"]}})
+        status, job = self.request("POST", "/v1/jobs", body, self.auth())
+        self.assertEqual(status, 202)
+        deadline = time.monotonic() + 30
+        while job["status"] not in jobs.TERMINAL:
+            self.assertLess(time.monotonic(), deadline, "the batch did not finish")
+            time.sleep(0.01)
+            status, job = self.request("GET", "/v1/jobs/" + job["id"], headers=self.auth())
+            self.assertEqual(status, 200)
+        self.assertEqual((job["status"], job["error"]), ("succeeded", None))
+        self.assertEqual(job["progress"], {"completed": 3, "total": 3})
+        span = {"label": "EMAIL", "source": "rule:email", "score": 1.0}
+        self.assertEqual(job["result"], {"model": "rules-only-not-a-model", "results": [
+            {"text": "café: [EMAIL]", "spans": [{"start": 6, "end": 12, **span}]},
+            {"text": "nothing here", "spans": []},
+            {"text": "host [IPV4]", "spans": [{"start": 5, "end": 13, "label": "IPV4", "source": "rule:ipv4",
+                                               "score": 1.0}]}]})
 
     def test_repeated_idempotency_key_returns_202_with_existing_job(self):
         body = json.dumps({"task": "rerank", "input": {"query": "x", "documents": ["x"]}, "idempotency_key": "http-k1"})

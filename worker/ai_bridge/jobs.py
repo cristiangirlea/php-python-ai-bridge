@@ -39,6 +39,8 @@ GRACE_SECONDS = 0.2
 READY_SECONDS = 30.0
 BACKOFF_SECONDS = 1.0
 MAX_JOBS_PER_WORKER = 1000
+# What a child may report for a task that ended without a result; anything else it sends counts as the first.
+TASK_ERRORS = ("task_failed", "result_too_large")
 IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,128}")
 INSTANCE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,15}")
 JOB_ID = r"(?:[a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32}"
@@ -131,6 +133,8 @@ def _serve(connection: Connection, backend: str, model_dir: str) -> None:
 
         try:
             reply: tuple[Any, str, object] = (job_id, "result", execute(task, payload, backend, model_dir, progress))
+        except tasks.ResultTooLarge:
+            reply = (job_id, "error", "result_too_large")
         except Exception:
             # Exceptions can contain credentials, document contents and local paths.
             reply = (job_id, "error", "task_failed")
@@ -706,7 +710,7 @@ class JobStore:
         if kind == "result":
             self._finish(job, "succeeded", result=value)
         else:
-            self._finish(job, "failed", code="task_failed")
+            self._finish(job, "failed", code=value if value in TASK_ERRORS else "task_failed")
         if worker.served >= self.settings.max_jobs:
             self._retire(worker, stop=True)
         return True

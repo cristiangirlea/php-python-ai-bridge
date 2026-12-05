@@ -7,6 +7,7 @@ require __DIR__ . '/run.php';
 use PhpAiBridge\BridgeException;
 use PhpAiBridge\Client;
 use PhpAiBridge\EmbedResult;
+use PhpAiBridge\RedactBatchResult;
 use PhpAiBridge\RedactResult;
 use PhpAiBridge\RerankResult;
 
@@ -101,6 +102,17 @@ $text = 'Mail me at a@b.co or on +44 20 7946 0958 today';
 $job = $real->submitRedact($text);
 $redaction = RedactResult::fromJob($real->wait($job->id), $text);
 check($redaction->text === 'Mail me at [EMAIL] or on [PHONE] today' && count($redaction->spans) === 2, 'redaction round trip through the PHP client');
+$texts = ['Mail me at a@b.co', 'Nothing to hide here', 'Call +44 20 7946 0958 or write to c@d.org'];
+$job = $real->submitRedactBatch($texts);
+$batch = RedactBatchResult::fromJob($real->wait($job->id), $texts);
+check(array_map(static fn (RedactResult $entry): string => $entry->text, $batch->results) === ['Mail me at [EMAIL]', 'Nothing to hide here', 'Call [PHONE] or write to [EMAIL]']
+    && array_column($batch->results[0]->spans, 'start') === [11] && $batch->results[1]->spans === []
+    && array_column($batch->results[2]->spans, 'start') === [5, 34] && array_column($batch->results[2]->spans, 'label') === ['PHONE', 'EMAIL']
+    && $batch->model === $redaction->model, 'redaction batch round trip through the PHP client');
+// Astral characters come back escaped, twelve bytes each: three full texts of them are more than a client reads.
+$job = $real->submitRedactBatch(array_fill(0, 3, str_repeat("\u{1F600}", 8192)), []);
+$failed = $real->wait($job->id);
+check($failed->status === 'failed' && $failed->result === null && ($failed->error['code'] ?? null) === 'result_too_large', 'a batch result too large to read fails as result_too_large');
 $idempotencyKey = 'php-key-' . bin2hex(random_bytes(8));
 $first = $real->submitRerank('needle token', ['other words', 'needle token'], idempotencyKey: $idempotencyKey);
 $firstDone = $real->wait($first->id);

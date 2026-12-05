@@ -7,6 +7,7 @@ require dirname(__DIR__, 2) . '/examples/bootstrap.php';
 use PhpAiBridge\BridgeException;
 use PhpAiBridge\Client;
 use PhpAiBridge\EmbedResult;
+use PhpAiBridge\RedactBatchResult;
 use PhpAiBridge\RedactResult;
 use PhpAiBridge\RerankResult;
 
@@ -108,4 +109,15 @@ $job = $client->submitRedact($clean, timeoutMs: 60000);
 if (RedactResult::fromJob($client->wait($job->id, 60000), $clean)->spans !== []) {
     throw new RuntimeException('Real NER smoke case produced spans on clean text');
 }
-echo "PASS: 2 real ONNX ranking cases, a 70-document batched ranking with score parity, 1 embedding case and 3 redaction cases through the PHP client\n";
+// The first and the last text again as one batch: each is masked as it was alone, in order.
+$texts = ["\u{2014} John Smith wrote to john@example.com about Berlin.", $clean];
+$job = $client->submitRedactBatch($texts, ['PER', 'LOC'], timeoutMs: 60000);
+$batch = RedactBatchResult::fromJob($client->wait($job->id, 60000), $texts);
+if ($batch->model !== 'Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8'
+    || $batch->results[0]->text !== "\u{2014} [PER] wrote to [EMAIL] about [LOC]."
+    || array_column($batch->results[0]->spans, 'source') !== ['model:PER', 'rule:email', 'model:LOC']
+    || $batch->results[1]->text !== $clean || $batch->results[1]->spans !== []
+) {
+    throw new RuntimeException('Real NER batch smoke case failed: ' . json_encode([$batch->results[0]->spans, $batch->results[1]->spans]));
+}
+echo "PASS: 2 real ONNX ranking cases, a 70-document batched ranking with score parity, 1 embedding case, 3 redaction cases and 1 redaction batch through the PHP client\n";
