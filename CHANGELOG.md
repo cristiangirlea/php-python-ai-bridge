@@ -16,6 +16,10 @@ All notable changes to this project are documented in this file. The format foll
 - The FrankenPHP example refuses a JSON object with numeric keys where a list belongs (`documents` on `/rerank`, `texts` on `/embed`, `entities` on `/redact`), as `/classify` and the `texts` of `/redact` already did; the worker refuses such input too, so the example no longer submits it as a list.
 - The framework test project locks Laravel 13.45.0 and the latest Symfony 8.1 patch of each component, past the Laravel numeric-validation advisory and the Symfony `http-kernel`, `mailer` and `routing` advisories fixed in 8.1.12.
 
+### Security
+
+- The model fetcher (`scripts/fetch_model.py`, and `fetch` in the ONNX image) no longer writes through a symbolic link in the model volume: it refuses a model directory, or a `/cache/models`, that leads elsewhere, and creates each temporary file and the manifest new instead of following a link already at that name. Before, such a link made the fetch write model bytes or the manifest to wherever it pointed, with the fetcher's permissions. Files and manifests from a normal fetch are unchanged.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added
