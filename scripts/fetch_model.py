@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
+from typing import BinaryIO
 from urllib.request import urlopen
 
 # One directory per model under /cache/models, named for the task that loads it. Hashes are SHA-256 of the exact
@@ -94,10 +96,22 @@ MODELS = {
 }
 # Only the quantized BGE reranker needs more than the ordinary artifact cap.
 LIMIT = 128 * 1024 * 1024
+ROOT = Path("/cache/models")
+
+
+def _create(path: Path) -> BinaryIO:
+    """A new file at path: whatever sits there is removed first and an existing link is never followed."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    return os.fdopen(os.open(path, flags, 0o644), "wb")
 
 
 def fetch(task: str, spec: dict) -> dict:
-    directory = Path("/cache/models") / task
+    directory = ROOT / task
+    # The model volume may hold links, at the root or the task directory; every write below stays inside this one.
+    if directory.resolve() != ROOT.parent.resolve() / ROOT.name / task:
+        raise ValueError(f"Model directory {task} leaves {ROOT}")
     directory.mkdir(parents=True, exist_ok=True)
     repository, revision = spec["repository"], spec["revision"]
     limit = spec.get("limit", LIMIT)
@@ -107,7 +121,7 @@ def fetch(task: str, spec: dict) -> dict:
         temporary = directory / (destination + ".partial")
         total = 0
         digest = hashlib.sha256()
-        with urlopen(url, timeout=60) as response, temporary.open("wb") as output:
+        with urlopen(url, timeout=60) as response, _create(temporary) as output:
             while chunk := response.read(1024 * 1024):
                 total += len(chunk)
                 if total > limit:
@@ -118,7 +132,9 @@ def fetch(task: str, spec: dict) -> dict:
             raise ValueError("Model artifact failed SHA-256 verification")
         temporary.replace(directory / destination)
         manifest["files"][destination] = {"sha256": digest.hexdigest(), "bytes": total}
-    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    with _create(directory / "manifest.json.partial") as output:
+        output.write((json.dumps(manifest, indent=2) + "\n").encode())
+    (directory / "manifest.json.partial").replace(directory / "manifest.json")
     return manifest
 
 

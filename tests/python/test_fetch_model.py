@@ -3,8 +3,12 @@
 The download itself needs the network and runs in the model workflow; these check the pins offline.
 """
 
+import hashlib
 import importlib.util
+import io
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -97,6 +101,105 @@ class PinTests(unittest.TestCase):
 
     def test_the_fetcher_fills_every_selectable_directory(self):
         self.assertEqual(set(tasks.MODEL_DIRECTORIES) | {"rerank-minilm-l6", "rerank-bge-base"}, set(fetch_model.MODELS))
+
+
+PAYLOAD = b"model bytes"
+SPEC = {"repository": "owner/model", "revision": "0" * 40, "license": "MIT", "files": {"onnx/model.onnx": "model.onnx"},
+        "hashes": {"model.onnx": hashlib.sha256(PAYLOAD).hexdigest()}}
+
+
+@unittest.skipUnless(os.name == "posix", "the fetcher runs in a Linux container")
+class FetchWriteTests(unittest.TestCase):
+    """A link planted in the model volume must never turn the fetch into a write somewhere else."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve() / "models"
+        self.root.mkdir()
+        self.outside = Path(scratch.name).resolve() / "outside"
+        self.outside.mkdir()
+        self.victim = self.outside / "victim"
+        self.victim.write_bytes(b"keep")
+        patcher = patch.object(fetch_model, "ROOT", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        urls = patch.object(fetch_model, "urlopen", side_effect=lambda url, timeout: io.BytesIO(PAYLOAD))
+        urls.start()
+        self.addCleanup(urls.stop)
+
+    def assert_fetched(self):
+        directory = self.root / "task"
+        self.assertEqual(self.victim.read_bytes(), b"keep")
+        self.assertFalse((directory / "model.onnx").is_symlink())
+        self.assertEqual((directory / "model.onnx").read_bytes(), PAYLOAD)
+        self.assertFalse((directory / "manifest.json").is_symlink())
+        manifest = json.loads((directory / "manifest.json").read_text())
+        self.assertEqual(manifest["files"]["model.onnx"]["bytes"], len(PAYLOAD))
+        self.assertEqual(sorted(path.name for path in directory.iterdir()), ["manifest.json", "model.onnx"])
+
+    def assert_nothing_outside(self):
+        self.assertEqual(sorted(path.name for path in self.outside.iterdir()), ["victim"])
+        self.assertEqual(self.victim.read_bytes(), b"keep")
+
+    def test_a_plain_fetch_leaves_the_file_and_its_manifest(self):
+        fetch_model.fetch("task", SPEC)
+        self.assert_fetched()
+
+    def test_a_second_fetch_over_a_complete_directory_gives_the_same_result(self):
+        fetch_model.fetch("task", SPEC)
+        fetch_model.fetch("task", SPEC)
+        self.assert_fetched()
+
+    def test_files_left_by_an_interrupted_fetch_are_replaced(self):
+        (self.root / "task").mkdir()
+        (self.root / "task" / "model.onnx.partial").write_bytes(b"half")
+        (self.root / "task" / "manifest.json.partial").write_bytes(b"{")
+        fetch_model.fetch("task", SPEC)
+        self.assert_fetched()
+
+    def test_a_hard_link_at_the_partial_name_leaves_its_other_name_alone(self):
+        (self.root / "task").mkdir()
+        os.link(self.victim, self.root / "task" / "model.onnx.partial")
+        fetch_model.fetch("task", SPEC)
+        self.assert_fetched()
+
+    def test_a_link_at_the_manifest_partial_name_is_replaced_not_followed(self):
+        (self.root / "task").mkdir()
+        (self.root / "task" / "manifest.json.partial").symlink_to(self.victim)
+        fetch_model.fetch("task", SPEC)
+        self.assert_fetched()
+
+    def test_a_link_at_the_partial_name_is_replaced_not_followed(self):
+        (self.root / "task").mkdir()
+        (self.root / "task" / "model.onnx.partial").symlink_to(self.victim)
+        fetch_model.fetch("task", SPEC)
+        self.assert_fetched()
+
+    def test_a_link_at_the_manifest_is_replaced_not_followed(self):
+        (self.root / "task").mkdir()
+        (self.root / "task" / "manifest.json").symlink_to(self.victim)
+        fetch_model.fetch("task", SPEC)
+        self.assert_fetched()
+
+    def test_a_link_at_the_destination_is_replaced_not_followed(self):
+        (self.root / "task").mkdir()
+        (self.root / "task" / "model.onnx").symlink_to(self.victim)
+        fetch_model.fetch("task", SPEC)
+        self.assert_fetched()
+
+    def test_a_task_directory_that_leaves_the_root_is_refused(self):
+        (self.root / "task").symlink_to(self.outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            fetch_model.fetch("task", SPEC)
+        self.assert_nothing_outside()
+
+    def test_a_root_that_is_a_link_is_refused(self):
+        self.root.rmdir()
+        self.root.symlink_to(self.outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            fetch_model.fetch("task", SPEC)
+        self.assert_nothing_outside()
 
 
 if __name__ == "__main__":
