@@ -111,7 +111,8 @@ def validate(task: str, payload: object, test_tasks: bool = False) -> dict[str, 
         if set(payload) - {"seconds", "value"}:
             raise InvalidInput("unknown input field")
         seconds = payload.get("seconds", 0.05)
-        if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 <= seconds <= 10:
+        # The range check alone refuses NaN and infinity, and never converts a huge int to a float.
+        if type(seconds) not in (int, float) or not 0 <= seconds <= 10:
             raise InvalidInput("seconds must be between 0 and 10")
         if task == "test.inspect":
             parts = payload.get("value", [])
@@ -141,7 +142,7 @@ def validate(task: str, payload: object, test_tasks: bool = False) -> dict[str, 
                 or len(set(entities)) != len(entities)):
             raise InvalidInput("entities must be distinct labels among PER, ORG and LOC")
         min_score = payload.get("min_score", REDACT_DEFAULTS["min_score"])
-        if type(min_score) not in (int, float) or not math.isfinite(min_score) or not 0 <= min_score <= 1:
+        if type(min_score) not in (int, float) or not 0 <= min_score <= 1:
             raise InvalidInput("min_score must be a number between 0 and 1")
         return payload
     if task != "rerank":
