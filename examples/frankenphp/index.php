@@ -35,16 +35,17 @@ $handler = static function () use ($client, &$handled): void {
             if (!is_array($body)) {
                 throw new InvalidArgumentException('Invalid input');
             }
+            // An object with numeric keys decodes to the same PHP array as a list; only a JSON array is one.
+            $strict = json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
+            $isList = static fn (string $field): bool => $strict instanceof stdClass && is_array($strict->{$field} ?? null);
             if ($path === '/embed') {
-                if (!is_array($body['texts'] ?? null)) {
+                if (!is_array($body['texts'] ?? null) || !$isList('texts')) {
                     throw new InvalidArgumentException('Invalid embed input');
                 }
                 $job = $client->submitEmbed($body['texts']);
             } elseif ($path === '/classify') {
-                // An object with numeric keys decodes to the same PHP array as a list; only a JSON array is one.
-                $strict = json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
                 // Only texts: the worker refuses any other field, so it is refused here too, not dropped.
-                if (count($body) !== 1 || !is_array($body['texts'] ?? null) || !$strict instanceof stdClass || !is_array($strict->texts ?? null)) {
+                if (count($body) !== 1 || !is_array($body['texts'] ?? null) || !$isList('texts')) {
                     throw new InvalidArgumentException('Invalid classify input');
                 }
                 $job = $client->submitClassify($body['texts']);
@@ -54,13 +55,12 @@ $handler = static function () use ($client, &$handled): void {
                 $minScore = array_key_exists('min_score', $body) ? $body['min_score'] : 0.85;
                 // One text or a list of texts, never both: the worker takes exactly one of the two.
                 if (array_key_exists('text', $body) === array_key_exists('texts', $body)
-                    || !is_array($entities) || (!is_int($minScore) && !is_float($minScore))
+                    || !is_array($entities) || (array_key_exists('entities', $body) && !$isList('entities'))
+                    || (!is_int($minScore) && !is_float($minScore))
                 ) {
                     throw new InvalidArgumentException('Invalid redact input');
                 }
-                // An object with numeric keys decodes to the same PHP array as a list; only a JSON array is one.
-                $strict = json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
-                if (is_array($body['texts'] ?? null) && $strict instanceof stdClass && is_array($strict->texts ?? null)) {
+                if (is_array($body['texts'] ?? null) && $isList('texts')) {
                     $job = $client->submitRedactBatch($body['texts'], $entities, (float) $minScore);
                 } elseif (is_string($body['text'] ?? null)) {
                     $job = $client->submitRedact($body['text'], $entities, (float) $minScore);
@@ -68,7 +68,7 @@ $handler = static function () use ($client, &$handled): void {
                     throw new InvalidArgumentException('Invalid redact input');
                 }
             } else {
-                if (!is_string($body['query'] ?? null) || !is_array($body['documents'] ?? null)) {
+                if (!is_string($body['query'] ?? null) || !is_array($body['documents'] ?? null) || !$isList('documents')) {
                     throw new InvalidArgumentException('Invalid rerank input');
                 }
                 // An explicit null is present, not absent, and must fail like the worker would fail it.
