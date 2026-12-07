@@ -2,6 +2,7 @@
 
 import hashlib
 import ipaddress
+import json
 import math
 import os
 import re
@@ -22,6 +23,8 @@ MAX_FIELD_CHARACTERS = 8192
 # Chosen to leave headroom under the 262144 byte request limit for ASCII payloads.
 # Multi-byte text reaches that byte limit first and is rejected by the transport.
 MAX_TOTAL_CHARACTERS = 200000
+# A redact result's encoded size: the 262144 bytes a client reads, less 1024 for the job envelope around it.
+MAX_RESULT_BYTES = 261120
 EMBED_DIMENSIONS = 384
 # What every result's "model" field says, by backend and task. The MCP server keeps its own copy
 # (it cannot import the worker); tests/mcp/test_models.py fails if the two drift apart.
@@ -68,6 +71,10 @@ class InvalidInput(ValueError):
     pass
 
 
+class ResultTooLarge(Exception):
+    """The result would not fit a response a client reads; the job fails with a code of its own."""
+
+
 def _text(value: object, name: str) -> int:
     if not isinstance(value, str) or not value.strip() or len(value) > MAX_FIELD_CHARACTERS:
         raise InvalidInput(f"{name} must contain 1-{MAX_FIELD_CHARACTERS} characters")
@@ -106,9 +113,12 @@ def validate(task: str, payload: object, test_tasks: bool = False) -> dict[str, 
         _strings(payload["texts"], "texts", "text", MAX_TEXTS)
         return payload
     if task == "redact":
-        if "text" not in payload or set(payload) - {"text", "entities", "min_score"}:
-            raise InvalidInput("redact requires text, with optional entities and min_score")
-        _text(payload["text"], "text")
+        if ("text" in payload) == ("texts" in payload) or set(payload) - {"text", "texts", "entities", "min_score"}:
+            raise InvalidInput("redact requires either text or texts, with optional entities and min_score")
+        if "texts" in payload:
+            _strings(payload["texts"], "texts", "text", MAX_TEXTS)
+        else:
+            _text(payload["text"], "text")
         entities = payload.get("entities", REDACT_DEFAULTS["entities"])
         if (not isinstance(entities, list)
                 or any(not isinstance(entity, str) or entity not in REDACT_ENTITIES for entity in entities)
@@ -671,23 +681,18 @@ def _merge(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return spans
 
 
-def _redact(payload: dict[str, Any], backend: str, model_dir: str, progress: Progress) -> dict[str, Any]:
-    text = payload["text"]
-    entities = payload.get("entities", REDACT_DEFAULTS["entities"])
+def _redact_text(text: str, entities: list[str], min_score: float, model_dir: str,
+                 progress: Progress | None, scanned: Callable[[], None] | None = None) -> dict[str, Any]:
+    """One text's masked copy and its spans. The model reads the text only when given a progress to report to."""
     candidates = []
     for priority, (label, find, score) in enumerate(RULES):
         for start, end in find(text):
             candidates.append({"start": start, "end": end, "label": label, "source": "rule:" + label.lower(),
                                "score": score, "priority": priority})
-    # Nothing to ask the model when no entity is wanted, so the model is not even loaded.
-    ran_model = backend == "onnx" and bool(entities)
-    if ran_model:
-        candidates.extend(_ner(text, entities, payload.get("min_score", REDACT_DEFAULTS["min_score"]),
-                               model_dir, progress))
-        model = MODEL_NAMES["onnx"]["redact"]
-    else:
-        progress(0, 1)
-        model = MODEL_NAMES["lexical"]["redact"]
+    if scanned is not None:
+        scanned()
+    if progress is not None:
+        candidates.extend(_ner(text, entities, min_score, model_dir, progress))
     spans = _merge(candidates)
     pieces, cursor = [], 0
     for span in spans:
@@ -695,6 +700,31 @@ def _redact(payload: dict[str, Any], backend: str, model_dir: str, progress: Pro
         pieces.append("[" + span["label"] + "]")
         cursor = span["end"]
     pieces.append(text[cursor:])
-    if not ran_model:
-        progress(1, 1)
-    return {"model": model, "text": "".join(pieces), "spans": spans}
+    return {"text": "".join(pieces), "spans": spans}
+
+
+def _redact(payload: dict[str, Any], backend: str, model_dir: str, progress: Progress) -> dict[str, Any]:
+    entities = payload.get("entities", REDACT_DEFAULTS["entities"])
+    min_score = payload.get("min_score", REDACT_DEFAULTS["min_score"])
+    # Nothing to ask the model when no entity is wanted, so the model is not even loaded.
+    ran_model = backend == "onnx" and bool(entities)
+    result: dict[str, Any] = {"model": MODEL_NAMES["onnx" if ran_model else "lexical"]["redact"]}
+    if "texts" in payload:
+        texts = payload["texts"]
+        # A batch counts whole texts: how many windows a text takes is not known until the model reads it.
+        progress(0, len(texts))
+        result["results"] = []
+        for index, text in enumerate(texts):
+            result["results"].append(_redact_text(text, entities, min_score, model_dir,
+                                                  (lambda *_: None) if ran_model else None))
+            progress(index + 1, len(texts))
+    else:
+        # A rules-only job reports its start once the rules have read the text, so 0 of 1 means only masking is left.
+        result.update(_redact_text(payload["text"], entities, min_score, model_dir, progress if ran_model else None,
+                                   None if ran_model else lambda: progress(0, 1)))
+        if not ran_model:
+            progress(1, 1)
+    # Counted as the server encodes it, where each non-ASCII character is its escape.
+    if len(json.dumps(result, separators=(",", ":"))) > MAX_RESULT_BYTES:
+        raise ResultTooLarge
+    return result

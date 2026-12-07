@@ -44,10 +44,21 @@ $handler = static function () use ($client, &$handled): void {
                 // A present null is not absent and must fail like the worker would fail it.
                 $entities = array_key_exists('entities', $body) ? $body['entities'] : ['PER'];
                 $minScore = array_key_exists('min_score', $body) ? $body['min_score'] : 0.85;
-                if (!is_string($body['text'] ?? null) || !is_array($entities) || (!is_int($minScore) && !is_float($minScore))) {
+                // One text or a list of texts, never both: the worker takes exactly one of the two.
+                if (array_key_exists('text', $body) === array_key_exists('texts', $body)
+                    || !is_array($entities) || (!is_int($minScore) && !is_float($minScore))
+                ) {
                     throw new InvalidArgumentException('Invalid redact input');
                 }
-                $job = $client->submitRedact($body['text'], $entities, (float) $minScore);
+                // An object with numeric keys decodes to the same PHP array as a list; only a JSON array is one.
+                $strict = json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
+                if (is_array($body['texts'] ?? null) && $strict instanceof stdClass && is_array($strict->texts ?? null)) {
+                    $job = $client->submitRedactBatch($body['texts'], $entities, (float) $minScore);
+                } elseif (is_string($body['text'] ?? null)) {
+                    $job = $client->submitRedact($body['text'], $entities, (float) $minScore);
+                } else {
+                    throw new InvalidArgumentException('Invalid redact input');
+                }
             } else {
                 if (!is_string($body['query'] ?? null) || !is_array($body['documents'] ?? null)) {
                     throw new InvalidArgumentException('Invalid rerank input');

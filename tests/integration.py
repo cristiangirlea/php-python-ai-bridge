@@ -263,8 +263,19 @@ def main():
     assert done["result"]["model"] == "rules-only-not-a-model"
     assert done["result"]["text"] == "café: mail [EMAIL], card [CARD]"
     assert [(s["start"], s["end"], s["source"]) for s in done["result"]["spans"]] == [(11, 17, "rule:email"), (24, 43, "rule:card")]
-    for body in [{"text": ""}, {"text": "x", "entities": ["MISC"]}, {"text": "x", "min_score": 2}, {"texts": ["x"]},
-                 {"text": "x", "min_score": None}, {"text": "x", "entities": None}, {"text": "x", "entities": [["PER"]]}]:
+    # A batch: one entry per text in input order, each with offsets in its own code points.
+    status, job, _ = request("/redact", {"texts": ["café: mail x@y.io", "nothing to hide", "card 4111 1111 1111 1111"]})
+    assert status == 202, status
+    done = finished(job["id"])
+    assert done["result"]["model"] == "rules-only-not-a-model" and "text" not in done["result"], done["result"]
+    assert [entry["text"] for entry in done["result"]["results"]] == ["café: mail [EMAIL]", "nothing to hide", "card [CARD]"]
+    assert [[(s["start"], s["end"], s["source"]) for s in entry["spans"]] for entry in done["result"]["results"]] == [
+        [(11, 17, "rule:email")], [], [(5, 24, "rule:card")]]
+    assert done["progress"] == {"completed": 3, "total": 3}, done["progress"]
+    for body in [{"text": ""}, {"text": "x", "entities": ["MISC"]}, {"text": "x", "min_score": 2},
+                 {"text": "x", "min_score": None}, {"text": "x", "entities": None}, {"text": "x", "entities": [["PER"]]},
+                 {"text": "x", "texts": ["x"]}, {"texts": []}, {"texts": "x"}, {"texts": ["x"] * 33}, {"texts": ["x", " "]},
+                 {"texts": None}, {"texts": {"0": "x"}}, {"text": None, "texts": ["x"]}, {"texts": ["x"], "entities": None}, {}]:
         try:
             request("/redact", body)
         except HTTPError as error:

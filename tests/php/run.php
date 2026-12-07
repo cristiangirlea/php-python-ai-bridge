@@ -25,6 +25,7 @@ use PhpAiBridge\CurlTransport;
 use PhpAiBridge\EmbedResult;
 use PhpAiBridge\Job;
 use PhpAiBridge\Psr18Transport;
+use PhpAiBridge\RedactBatchResult;
 use PhpAiBridge\RedactResult;
 use PhpAiBridge\RerankResult;
 use PhpAiBridge\Transport;
@@ -153,18 +154,33 @@ rejects(fn () => $client->submitRedact('x', [1]), InvalidArgumentException::clas
 rejects(fn () => $client->submitRedact('x', minScore: 1.5), InvalidArgumentException::class);
 rejects(fn () => $client->submitRedact('x', minScore: -0.1), InvalidArgumentException::class);
 rejects(fn () => $client->submitRedact('x', minScore: NAN), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch([]), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(array_fill(0, 33, 'x')), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(['x', ' ']), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(['x', 1]), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(['x', str_repeat('x', 8193)]), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(['key' => 'x']), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(array_fill(0, 26, str_repeat('y', 8000))), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(['x'], ['MISC']), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(['x'], ['PER', 'PER']), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(['x'], [1]), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(['x'], minScore: 1.5), InvalidArgumentException::class);
+rejects(fn () => $client->submitRedactBatch(['x'], minScore: NAN), InvalidArgumentException::class);
 foreach (['', str_repeat('a', 129), 'has space', "line\nbreak", "\t", "\x7f", 'café'] as $badKey) {
     rejects(fn () => $client->submit('rerank', ['query' => 'x', 'documents' => ['x']], 30000, $badKey), InvalidArgumentException::class);
     rejects(fn () => $client->submitRerank('x', ['x'], idempotencyKey: $badKey), InvalidArgumentException::class);
     rejects(fn () => $client->submitEmbed(['x'], idempotencyKey: $badKey), InvalidArgumentException::class);
     rejects(fn () => $client->submitRedact('x', idempotencyKey: $badKey), InvalidArgumentException::class);
+    rejects(fn () => $client->submitRedactBatch(['x'], idempotencyKey: $badKey), InvalidArgumentException::class);
 }
 check(Client::codePoints('café: x') === 7 && Client::codePoints('') === 0, 'code points are counted without mbstring');
 foreach ([fn () => $unreachable->submitRerank('x', array_fill(0, 512, 'doc')),
           fn () => $unreachable->submitRerank('x', ['a', 'b'], topK: 2, idempotencyKey: '!'),
           fn () => $unreachable->submitEmbed(array_fill(0, 32, 'text'), idempotencyKey: str_repeat('~', 128)),
           // 8192 code points of two bytes each is the largest accepted text.
-          fn () => $unreachable->submitRedact(str_repeat('é', 8192), ['PER', 'ORG', 'LOC'], 0.5, idempotencyKey: 'key-1')] as $accepted) {
+          fn () => $unreachable->submitRedact(str_repeat('é', 8192), ['PER', 'ORG', 'LOC'], 0.5, idempotencyKey: 'key-1'),
+          // The most texts a batch takes, one of them the largest accepted text.
+          fn () => $unreachable->submitRedactBatch([str_repeat('é', 8192), ...array_fill(0, 31, 'text')], ['PER', 'ORG', 'LOC'], 0.5, idempotencyKey: 'key-2')] as $accepted) {
     try {
         $accepted();
         throw new RuntimeException('Expected transport failure');
@@ -254,6 +270,43 @@ foreach ([['text' => ''], ['text' => 1], ['model' => ''], ['spans' => 'x'], ['sp
 $redacted['result']['spans'] = [];
 $redacted['result']['text'] = $original;
 check(RedactResult::fromJob(Job::fromArray($redacted), $original)->spans === [], 'clean redact result');
+
+// A typed batch result holds one redaction per original, in order, each checked against its own text.
+$originals = [$original, 'clean', 'x@y.io'];
+$entries = [['text' => 'café: [EMAIL]', 'spans' => [$span]], ['text' => 'clean', 'spans' => []],
+    ['text' => '[EMAIL]', 'spans' => [['start' => 0, 'end' => 6] + $span]]];
+$batch = $redacted;
+$batch['result'] = ['model' => 'test', 'results' => $entries];
+$typedBatch = RedactBatchResult::fromJob(Job::fromArray($batch), $originals);
+check($typedBatch->model === 'test' && count($typedBatch->results) === 3
+    && $typedBatch->results[0]->text === 'café: [EMAIL]' && $typedBatch->results[0]->spans === [$span]
+    && $typedBatch->results[0]->model === 'test' && $typedBatch->results[1]->text === 'clean'
+    && $typedBatch->results[1]->spans === [] && $typedBatch->results[2]->spans[0]['end'] === 6, 'typed redact batch result');
+$one = $batch;
+$one['result']['results'] = [$entries[2]];
+check(count(RedactBatchResult::fromJob(Job::fromArray($one), ['x@y.io'])->results) === 1, 'a batch of one text is still a batch');
+// The count must match the originals, in a list of arrays; a span is held to its own text, not a longer neighbour.
+foreach ([[$originals[0], $originals[1]], [...$originals, 'more'], [], ['a' => $originals[0], 'b' => 'clean', 'c' => 'x@y.io'],
+          [$originals[0], 'clean', 7], array_fill(0, 33, 'x')] as $badOriginals) {
+    check(failure(fn () => RedactBatchResult::fromJob(Job::fromArray($batch), $badOriginals))->errorCode === 'invalid_response', 'batch originals must match the result');
+}
+foreach ([['results' => 'x'], ['results' => ['a' => $entries[0], 'b' => $entries[1], 'c' => $entries[2]]],
+          ['results' => [$entries[0], 'clean', $entries[2]]], ['results' => [$entries[0], $entries[1]]],
+          ['results' => [$entries[0], $entries[1], ['text' => '[EMAIL]', 'spans' => [['start' => 0, 'end' => 7] + $span]]]],
+          ['results' => [$entries[0], $entries[1], ['spans' => []]]], ['results' => [$entries[0], ['text' => 'clean'], $entries[2]]],
+          ['results' => [$entries[1], $entries[0], $entries[2]]], ['model' => ''], ['results' => array_fill(0, 33, $entries[1])]] as $bad) {
+    $data = $batch;
+    $data['result'] = array_replace($data['result'], $bad);
+    check(failure(fn () => RedactBatchResult::fromJob(Job::fromArray($data), $originals))->errorCode === 'invalid_response', 'invalid redact batch result');
+}
+// Neither shape passes for the other.
+check(failure(fn () => RedactBatchResult::fromJob(Job::fromArray($redacted), [$original]))->errorCode === 'invalid_response', 'a single-text result is not a batch');
+check(failure(fn () => RedactResult::fromJob(Job::fromArray($one), 'x@y.io'))->errorCode === 'invalid_response', 'a batch result is not a single text');
+$other = $batch;
+$other['task'] = 'embed';
+check(failure(fn () => RedactBatchResult::fromJob(Job::fromArray($other), $originals))->errorCode === 'task_not_succeeded', 'a batch result needs a redact job');
+$unfinished = ['status' => 'failed', 'result' => null, 'error' => ['code' => 'result_too_large', 'message' => 'Task did not complete']] + $batch;
+check(failure(fn () => RedactBatchResult::fromJob(Job::fromArray($unfinished), $originals))->errorCode === 'task_not_succeeded', 'a batch result needs a succeeded job');
 
 // A loopback peer in a child process answers each connection with the next canned response; no network is needed.
 $refusal = static fn (int $status, string $headers): string => "HTTP/1.1 $status Refused\r\nContent-Type: application/json\r\n"
