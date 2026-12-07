@@ -5,6 +5,7 @@ declare(strict_types=1);
 require dirname(__DIR__, 2) . '/examples/bootstrap.php';
 
 use PhpAiBridge\BridgeException;
+use PhpAiBridge\ClassifyResult;
 use PhpAiBridge\Client;
 use PhpAiBridge\EmbedResult;
 use PhpAiBridge\RedactBatchResult;
@@ -120,4 +121,37 @@ if ($batch->model !== 'Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:in
 ) {
     throw new RuntimeException('Real NER batch smoke case failed: ' . json_encode([$batch->results[0]->spans, $batch->results[1]->spans]));
 }
-echo "PASS: 2 real ONNX ranking cases, a 70-document batched ranking with score parity, 1 embedding case, 3 redaction cases and 1 redaction batch through the PHP client\n";
+// One text per label, none in doubt (tests/model_cases.py): a wrong label order would misname at least two.
+$texts = ['I love this, it is wonderful!', 'The meeting starts at noon on Tuesday.', 'This is the worst service I have ever used.'];
+$job = $client->submitClassify($texts, 60000);
+$done = $client->wait($job->id, 60000);
+$classification = ClassifyResult::fromJob($done, count($texts));
+if ($classification->model !== 'Xenova/twitter-roberta-base-sentiment-latest:int8'
+    || array_column($classification->results, 'label') !== ['positive', 'neutral', 'negative']
+    || array_filter($classification->results, static fn (array $entry): bool => $entry['score'] <= 0.5) !== []
+    || $done->progress !== ['completed' => 3, 'total' => 3]
+) {
+    throw new RuntimeException('Real classification smoke case failed: ' . json_encode($classification->results));
+}
+// The same job again, then a text alone and in other company, non-ASCII and astral included: every answer is the first.
+$again = ClassifyResult::fromJob($client->wait($client->submitClassify($texts, 60000)->id, 60000), count($texts));
+$alone = ClassifyResult::fromJob($client->wait($client->submitClassify([$texts[1]], 60000)->id, 60000), 1);
+$mixed = [$texts[2], "caf\u{e9} \u{1F600} \u{4F60}\u{597D}", "\u{200B}", $texts[0]];
+$company = ClassifyResult::fromJob($client->wait($client->submitClassify($mixed, 60000)->id, 60000), count($mixed));
+if ($again->results !== $classification->results || $alone->results !== [$classification->results[1]]
+    || $company->results[0] !== $classification->results[2] || $company->results[3] !== $classification->results[0]
+) {
+    throw new RuntimeException('Real classification is not repeatable: ' . json_encode([$again->results, $alone->results, $company->results]));
+}
+// The largest batch, every text far past the model's 512 tokens: all are truncated, none is refused, and equal texts
+// get equal answers wherever they stand in the batch.
+$long = array_fill(0, 32, substr(str_repeat('The parcel was late and the box was damaged. ', 140), 0, 6000));
+$job = $client->submitClassify($long, 120000);
+$done = $client->wait($job->id, 120000);
+$truncated = ClassifyResult::fromJob($done, 32);
+if (count(array_unique(array_map('json_encode', $truncated->results))) !== 1 || $truncated->results[0]['label'] !== 'negative'
+    || $done->progress !== ['completed' => 32, 'total' => 32]
+) {
+    throw new RuntimeException('Real classification of a truncating batch failed: ' . json_encode($truncated->results[0]));
+}
+echo "PASS: 2 real ONNX ranking cases, a 70-document batched ranking with score parity, 1 embedding case, 3 redaction cases, 1 redaction batch and 3 classification cases through the PHP client\n";

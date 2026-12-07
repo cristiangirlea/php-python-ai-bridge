@@ -5,6 +5,7 @@ declare(strict_types=1);
 require __DIR__ . '/run.php';
 
 use PhpAiBridge\BridgeException;
+use PhpAiBridge\ClassifyResult;
 use PhpAiBridge\Client;
 use PhpAiBridge\EmbedResult;
 use PhpAiBridge\RedactBatchResult;
@@ -113,6 +114,24 @@ check(array_map(static fn (RedactResult $entry): string => $entry->text, $batch-
 $job = $real->submitRedactBatch(array_fill(0, 3, str_repeat("\u{1F600}", 8192)), []);
 $failed = $real->wait($job->id);
 check($failed->status === 'failed' && $failed->result === null && ($failed->error['code'] ?? null) === 'result_too_large', 'a batch result too large to read fails as result_too_large');
+// Classification on the demo backend: word lists stand in for the model, three labels in input order.
+$texts = ['I love this, it is great', "The caf\u{e9} \u{1F600} opens at nine", 'This is awful, I hate it', 'good but bad'];
+$job = $real->submitClassify($texts);
+$done = $real->wait($job->id);
+$classification = ClassifyResult::fromJob($done, count($texts));
+check($classification->model === 'word-list-demo-not-a-model'
+    && array_column($classification->results, 'label') === ['positive', 'neutral', 'negative', 'neutral']
+    && $done->progress === ['completed' => 4, 'total' => 4], 'classification round trip through the PHP client');
+$again = ClassifyResult::fromJob($real->wait($real->submitClassify($texts)->id), count($texts));
+check($again->results === $classification->results, 'a second classify job of the same texts gives the same result');
+// The limits the worker accepts: 32 texts, a text of 8192 characters, 200000 characters in all.
+foreach ([array_fill(0, 32, 'good'), [str_repeat("\u{e9}", 8192)], array_fill(0, 25, str_repeat('y', 8000))] as $largest) {
+    $result = ClassifyResult::fromJob($real->wait($real->submitClassify($largest)->id), count($largest));
+    check(count($result->results) === count($largest), 'classify takes its limits through the PHP client');
+}
+// What the client lets through and the worker refuses: a text over the per-text limit, counted in characters.
+$error = failure(fn () => $real->submitClassify([str_repeat('x', 8193)]));
+check($error->errorCode === 'http_error' && $error->httpStatus === 400, 'the worker refuses a classify text of 8193 characters');
 $idempotencyKey = 'php-key-' . bin2hex(random_bytes(8));
 $first = $real->submitRerank('needle token', ['other words', 'needle token'], idempotencyKey: $idempotencyKey);
 $firstDone = $real->wait($first->id);

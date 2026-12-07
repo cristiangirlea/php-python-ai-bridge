@@ -103,8 +103,10 @@ def main():
     tools = replies[1]["result"]["tools"]
     assert sorted(tool["name"] for tool in tools) == TOOLS, [tool["name"] for tool in tools]
     described = " ".join(tool.get("description", "") for tool in tools)
-    for model in MODEL_NAMES["onnx"].values():
-        assert model.split(":")[0] in described, f"{model} is not named in the tool descriptions"
+    for task, model in MODEL_NAMES["onnx"].items():
+        # No tool offers classify, so no description names its model; bridge_health lists it below.
+        assert task == "classify" or model.split(":")[0] in described, f"{model} is not named in the tool descriptions"
+    assert MODEL_NAMES["onnx"]["classify"].split(":")[0] not in described
     assert "not-a-model" not in described
 
     assert results["health"]["backend"] == "onnx", results["health"]

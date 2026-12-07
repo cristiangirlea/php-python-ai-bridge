@@ -74,6 +74,23 @@ MODELS = {
             "model.onnx": "37103d2168679e618ebaaa672ad33bcb1167c1776f840e1506a83527cb48b5a7",
         },
     },
+    # The int8 ONNX conversion of cardiffnlp/twitter-roberta-base-sentiment-latest (revision
+    # 3216a57f2a0d9c45a2e6c20157c20c49fb4bf9c7) published by Xenova: the weights are the original authors', under
+    # CC BY 4.0, the licence named here; the conversion is not theirs, and its own card states no licence. The weights
+    # were fine-tuned on the TweetEval sentiment subset (CC BY 3.0, and the terms of the platform its texts came from).
+    # The worker loads the tokenizer and the model only; config.json is pinned so the smoke test can read id2label.
+    "classify": {
+        "repository": "Xenova/twitter-roberta-base-sentiment-latest",
+        "revision": "f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445",
+        "license": "CC-BY-4.0 (the original weights; the conversion's card states none)",
+        "files": {"config.json": "config.json", "tokenizer.json": "tokenizer.json",
+                  "onnx/model_quantized.onnx": "model.onnx"},
+        "hashes": {
+            "config.json": "cdf2b36e0066bd9996e3b9fb3f7c095dc656a0e62c6e3a7327d4ff5541e55b51",
+            "tokenizer.json": "1e6506713f00e34406a757acb80f9f3233c1c3950857d32bbc41bcd419d5d8b6",
+            "model.onnx": "046f7e4cc46b399558fa9b2de966f6b0d42c69e4b01f582bfb4099b01a0bb5d7",
+        },
+    },
 }
 # Only the quantized BGE reranker needs more than the ordinary artifact cap.
 LIMIT = 128 * 1024 * 1024

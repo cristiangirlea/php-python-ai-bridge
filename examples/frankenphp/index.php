@@ -24,7 +24,7 @@ $handler = static function () use ($client, &$handled): void {
             echo json_encode(['status' => 'ok']);
             return;
         }
-        if ($method === 'POST' && in_array($path, ['/rerank', '/embed', '/redact'], true)) {
+        if ($method === 'POST' && in_array($path, ['/rerank', '/embed', '/redact', '/classify'], true)) {
             $raw = file_get_contents('php://input', false, null, 0, 262145);
             if ($raw === false || strlen($raw) > 262144) {
                 http_response_code(413);
@@ -40,6 +40,14 @@ $handler = static function () use ($client, &$handled): void {
                     throw new InvalidArgumentException('Invalid embed input');
                 }
                 $job = $client->submitEmbed($body['texts']);
+            } elseif ($path === '/classify') {
+                // An object with numeric keys decodes to the same PHP array as a list; only a JSON array is one.
+                $strict = json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
+                // Only texts: the worker refuses any other field, so it is refused here too, not dropped.
+                if (count($body) !== 1 || !is_array($body['texts'] ?? null) || !$strict instanceof stdClass || !is_array($strict->texts ?? null)) {
+                    throw new InvalidArgumentException('Invalid classify input');
+                }
+                $job = $client->submitClassify($body['texts']);
             } elseif ($path === '/redact') {
                 // A present null is not absent and must fail like the worker would fail it.
                 $entities = array_key_exists('entities', $body) ? $body['entities'] : ['PER'];

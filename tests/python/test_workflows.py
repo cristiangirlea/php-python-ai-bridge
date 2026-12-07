@@ -425,8 +425,8 @@ class WorkflowTests(unittest.TestCase):
         text = (REPO / "docker/compose.yaml").read_text(encoding="utf-8")
         for name in ("model-worker", "model-worker-image"):
             block = re.search(rf"^  {name}:.*?(?=^  [\w-]+:|\Z)", text, re.MULTILINE | re.DOTALL).group()
-            self.assertIn("mem_limit: 1536m", block)
-            self.assertIn("memswap_limit: 1536m", block)
+            self.assertIn("mem_limit: 2048m", block)
+            self.assertIn("memswap_limit: 2048m", block)
             self.assertIn("BRIDGE_RERANK_MODEL: ${BRIDGE_RERANK_MODEL:-tinybert}", block)
 
     def test_quantized_models_run_score_and_order_parity_in_model_job(self):

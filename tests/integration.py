@@ -282,6 +282,30 @@ def main():
             assert error.code == 400, (body, error.code)
         else:
             raise AssertionError("Out-of-contract redact input was accepted")
+    # Classification through the same boundary: the demo's word lists, one label and score per text in order.
+    texts = ["I love this, it is great", "caf\u00e9 \U0001F600 opens at nine", "This is awful, I hate it"]
+    status, job, _ = request("/classify", {"texts": texts})
+    assert status == 202 and job["task"] == "classify", (status, job)
+    done = finished(job["id"])
+    assert done["result"]["model"] == "word-list-demo-not-a-model", done["result"]
+    assert [entry["label"] for entry in done["result"]["results"]] == ["positive", "neutral", "negative"], done["result"]
+    assert all(set(entry) == {"label", "score"} and 0 <= entry["score"] <= 1 for entry in done["result"]["results"])
+    assert done["progress"] == {"completed": 3, "total": 3}, done["progress"]
+    status, job, _ = request("/classify", {"texts": texts})
+    assert finished(job["id"])["result"] == done["result"]
+    for body in [{}, {"texts": []}, {"texts": "x"}, {"texts": None}, {"texts": {"0": "x"}}, {"texts": [1]},
+                 {"texts": ["x", " "]}, {"texts": ["x"] * 33}, {"texts": ["x" * 8193]}, {"texts": ["y" * 8000] * 26},
+                 {"text": "x"}, {"documents": ["x"]}, {"texts": ["x"], "labels": ["positive", "negative"]},
+                 {"texts": ["x"], "extra": None}]:
+        submitted = metrics()[1]['bridge_jobs_submitted_total{owner="default",task="classify"}']
+        try:
+            request("/classify", body)
+        except HTTPError as error:
+            assert error.code == 400, (str(body)[:60], error.code)
+        else:
+            raise AssertionError("Out-of-contract classify input was accepted")
+        # Refused in the route, so the worker was never asked: an unknown field is not dropped and the rest submitted.
+        assert metrics()[1]['bridge_jobs_submitted_total{owner="default",task="classify"}'] == submitted, str(body)[:60]
     # The worker counted those jobs, and its metrics hold numbers only, none of the documents.
     try:
         metrics("not-the-token")
@@ -290,16 +314,17 @@ def main():
     else:
         raise AssertionError("Metrics were served without the token")
     text, moved = metrics()
-    for task, least in [("rerank", 13), ("embed", 1), ("redact", 1)]:
+    for task, least in [("rerank", 13), ("embed", 1), ("redact", 1), ("classify", 2)]:
         for name in [f'bridge_jobs_total{{owner="default",task="{task}",status="succeeded"}}',
                      f'bridge_jobs_submitted_total{{owner="default",task="{task}"}}',
                      f'bridge_job_duration_seconds_count{{task="{task}"}}']:
             assert moved[name] - counted[name] >= least, (name, counted[name], moved[name])
-    for document in ["unique0 token0", "needle token", "x@y.io", "4111 1111 1111 1111", "red apple", "café"]:
+    for document in ["unique0 token0", "needle token", "x@y.io", "4111 1111 1111 1111", "red apple", "café", "I love this",
+                     "awful"]:
         assert document not in text, document
     owners()
     owner_capacity()
-    print("PASS: 12 concurrent isolated jobs through a reused FrankenPHP worker; top_k narrowing; embedding; redaction; invalid and missing-job cases; worker metrics; jobs scoped to their token; a per-token capacity cap")
+    print("PASS: 12 concurrent isolated jobs through a reused FrankenPHP worker; top_k narrowing; embedding; redaction; classification; invalid and missing-job cases; worker metrics; jobs scoped to their token; a per-token capacity cap")
 
 
 if __name__ == "__main__":

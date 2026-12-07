@@ -14,7 +14,7 @@ from typing import Any
 
 MAX_DOCUMENTS = 512
 # Query-document pairs per forward pass. An estimate, not a measurement: at 512 tokens TinyBERT-L2 keeps
-# roughly 3.5 MiB of activations per pair, far inside the model worker's 1536 MiB. The benchmark's worst-case
+# roughly 3.5 MiB of activations per pair, far inside the model worker's 2048 MiB. The benchmark's worst-case
 # row runs a full batch of 32 pairs at 512 tokens inside that limit.
 RERANK_BATCH_SIZE = 32
 # 32 vectors of 384 six-decimal components stay well inside the PHP client's 262144 byte response cap.
@@ -30,9 +30,10 @@ EMBED_DIMENSIONS = 384
 # (it cannot import the worker); tests/mcp/test_models.py fails if the two drift apart.
 MODEL_NAMES = {
     "lexical": {"rerank": "lexical-demo-not-a-model", "embed": "hashing-bow-not-a-model",
-                "redact": "rules-only-not-a-model"},
+                "redact": "rules-only-not-a-model", "classify": "word-list-demo-not-a-model"},
     "onnx": {"rerank": "cross-encoder/ms-marco-TinyBERT-L2-v2", "embed": "sentence-transformers/all-MiniLM-L6-v2",
-             "redact": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8"},
+             "redact": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
+             "classify": "Xenova/twitter-roberta-base-sentiment-latest:int8"},
 }
 # MISC (nationalities, events, products) is deliberately not offered: it is the noisiest class and rarely personal data.
 REDACT_ENTITIES = ("PER", "ORG", "LOC")
@@ -41,7 +42,17 @@ REDACT_DEFAULTS = {"entities": ["PER"], "min_score": 0.85}
 # re-pinned model changes it.
 NER_LABELS = ("O", "B-MISC", "I-MISC", "B-PER", "I-PER", "B-ORG", "I-ORG", "B-LOC", "I-LOC")
 # Default ONNX directories, each holding the tokenizer.json and model.onnx that scripts/fetch_model.py writes.
-MODEL_DIRECTORIES = ("rerank", "embed", "redact", "redact-uncased")
+MODEL_DIRECTORIES = ("rerank", "embed", "redact", "redact-uncased", "classify")
+# The id2label order in config.json of cardiffnlp/twitter-roberta-base-sentiment-latest and of its pinned conversion;
+# the smoke tests fail loudly if a re-pinned model changes it.
+CLASSIFY_LABELS = ("negative", "neutral", "positive")
+# Texts per forward pass. One at a time keeps peak memory that of a single 512-token text whatever the batch, pads
+# nothing, and gives a text the same score in any company: a dynamically quantized model scales each tensor by its
+# own range, so texts sharing a pass would shift each other's logits.
+CLASSIFY_BATCH_SIZE = 1
+# The demo backend's whole vocabulary: it counts these words and knows nothing else.
+DEMO_POSITIVE = frozenset("good great excellent love happy wonderful best amazing fantastic pleased perfect thanks".split())
+DEMO_NEGATIVE = frozenset("bad terrible awful hate sad worst horrible poor broken angry useless disappointed".split())
 RERANK_MODELS = {
     "tinybert": ("rerank", "cross-encoder/ms-marco-TinyBERT-L2-v2", 32),
     "minilm-l6": ("rerank-minilm-l6", "Xenova/ms-marco-MiniLM-L-6-v2", 8),
@@ -112,6 +123,11 @@ def validate(task: str, payload: object, test_tasks: bool = False) -> dict[str, 
             raise InvalidInput("embed requires only texts")
         _strings(payload["texts"], "texts", "text", MAX_TEXTS)
         return payload
+    if task == "classify":
+        if set(payload) != {"texts"}:
+            raise InvalidInput("classify requires only texts")
+        _strings(payload["texts"], "texts", "text", MAX_TEXTS)
+        return payload
     if task == "redact":
         if ("text" in payload) == ("texts" in payload) or set(payload) - {"text", "texts", "entities", "min_score"}:
             raise InvalidInput("redact requires either text or texts, with optional entities and min_score")
@@ -157,6 +173,8 @@ def execute(task: str, payload: dict[str, Any], backend: str, model_dir: str, pr
         return _embed(payload["texts"], backend, model_dir, progress)
     if task == "redact":
         return _redact(payload, backend, model_dir, progress)
+    if task == "classify":
+        return _classify(payload["texts"], backend, model_dir, progress)
 
     query, documents = payload["query"], payload["documents"]
     total = len(documents)
@@ -375,6 +393,54 @@ def _embed(texts: list[str], backend: str, model_dir: str, progress: Progress) -
         raise ValueError("model returned a non-finite component")
     progress(total, total)
     return {"model": model, "dimensions": EMBED_DIMENSIONS, "vectors": vectors}
+
+
+def _labelled(rows: list[list[float]]) -> list[dict[str, Any]]:
+    """One label and score per row of three logits: the most probable class and its softmax probability."""
+    results: list[dict[str, Any]] = []
+    for row in rows:
+        if len(row) != len(CLASSIFY_LABELS):
+            raise ValueError("model returned the wrong number of classes")
+        if any(not math.isfinite(value) for value in row):
+            raise ValueError("model returned a non-finite score")
+        # Shifted by the largest logit, so no exponent overflows and the label's own weight is exactly one.
+        top = max(row)
+        share = 1.0 / sum(math.exp(value - top) for value in row)
+        results.append({"label": CLASSIFY_LABELS[row.index(top)], "score": round(share, 4)})
+    return results
+
+
+def _word_list_logits(text: str) -> list[float]:
+    # The majority of listed words decides; a tie, or no listed word at all, leaves neutral on top by a half.
+    words = re.findall(r"\w+", text.casefold())
+    negative = sum(word in DEMO_NEGATIVE for word in words)
+    positive = sum(word in DEMO_POSITIVE for word in words)
+    return [float(negative), min(negative, positive) + 0.5, float(positive)]
+
+
+def _classify(texts: list[str], backend: str, model_dir: str, progress: Progress) -> dict[str, Any]:
+    total = len(texts)
+    progress(0, total)
+    results: list[dict[str, Any]] = []
+    if backend == "onnx":
+        # RoBERTa reads at most 512 tokens, its two special tokens included; longer input is truncated, not rejected.
+        tokenizer, session, names = _onnx(Path(model_dir) / "classify", 512)
+        for start in range(0, total, CLASSIFY_BATCH_SIZE):
+            batch = texts[start:start + CLASSIFY_BATCH_SIZE]
+            inputs = _tensors(tokenizer.encode_batch(batch))
+            outputs = session.run(None, {key: value for key, value in inputs.items() if key in names})
+            rows = _output(session, outputs, "logits").tolist()
+            if len(rows) != len(batch):
+                raise ValueError("model returned the wrong number of results")
+            results.extend(_labelled(rows))
+            progress(len(results), total)
+        model = MODEL_NAMES["onnx"]["classify"]
+    else:
+        for text in texts:
+            results.extend(_labelled([_word_list_logits(text)]))
+            progress(len(results), total)
+        model = MODEL_NAMES["lexical"]["classify"]
+    return {"model": model, "results": results}
 
 
 def _output(session: Any, outputs: list[Any], name: str) -> Any:

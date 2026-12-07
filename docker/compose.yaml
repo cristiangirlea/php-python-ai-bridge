@@ -491,8 +491,8 @@ services:
   model-worker: &model-worker
     <<: *python
     profiles: [model]
-    mem_limit: 1536m
-    memswap_limit: 1536m
+    mem_limit: 2048m
+    memswap_limit: 2048m
     networks: [isolated]
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=512m,uid=65532,gid=65532
@@ -545,8 +545,8 @@ services:
   model-worker-image:
     <<: *worker-image
     image: ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx:${BRIDGE_IMAGE_TAG:-latest}
-    mem_limit: 1536m
-    memswap_limit: 1536m
+    mem_limit: 2048m
+    memswap_limit: 2048m
     environment:
       BRIDGE_TOKEN: ${BRIDGE_TOKEN:?Set BRIDGE_TOKEN}
       BRIDGE_STATE_DIR: /state
@@ -614,6 +614,22 @@ services:
       BENCH_COMMIT: ${BENCH_COMMIT:-unknown}
       BENCH_RUNNER: ${BENCH_RUNNER:-local, unspecified}
     command: [python, scripts/ner_measure.py]
+
+  # Informational classify throughput and peak memory, in process on the pinned model, at one and four threads:
+  # the only model service with more than one CPU, so that the four-thread row has them. Never a worker.
+  model-classify:
+    <<: *model-worker
+    cpus: 4
+    environment:
+      <<: *model-worker-env
+      CLASSIFY_THREADS: ${CLASSIFY_THREADS:-1,4}
+      CLASSIFY_RUNS: ${CLASSIFY_RUNS:-5}
+      BENCH_COMMIT: ${BENCH_COMMIT:-unknown}
+      BENCH_RUNNER: ${BENCH_RUNNER:-local, unspecified}
+    command:
+      - sh
+      - -ec
+      - 'python -m pip install --quiet --require-hashes --no-compile --no-index --find-links=/cache/wheels --only-binary=:all: --target /deps -r requirements-model.lock && exec python scripts/classify_measure.py'
 
   # The public datasets scripts/public_data.py pins, into .cache/datasets: the only quality step with network.
   quality-fetcher:

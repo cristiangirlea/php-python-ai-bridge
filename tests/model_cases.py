@@ -14,3 +14,9 @@ REDACT_TEXT = "\u2014 John Smith wrote to john@example.com about Berlin."
 # the right order.
 UNCASED_TEXT = "I spoke with esperanza in lisbon, she works for brightline insurance."
 UNCASED_MASKED = "I spoke with [PER] in [LOC], she works for [ORG]."
+# One text per label, none of them in doubt: a wrong label order in the worker would misname at least two.
+CLASSIFY_CASES = [
+    ("I love this, it is wonderful!", "positive"),
+    ("The meeting starts at noon on Tuesday.", "neutral"),
+    ("This is the worst service I have ever used.", "negative"),
+]
