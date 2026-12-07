@@ -10,9 +10,11 @@ All notable changes to this project are documented in this file. The format foll
 
 - `redact` takes up to 32 texts in one job: `{"texts": [...]}` instead of `text`, under the limits `embed` uses (8192 characters each, 200000 in all), returns `{"model", "results": [{"text", "spans"}]}` with one entry per text in input order. In PHP, `Client::submitRedactBatch()` submits it and `RedactBatchResult::fromJob()` reads it as a list of `RedactResult`. Requests with `text` and their results are unchanged. The FrankenPHP example's `/redact` accepts `texts` too.
 - A new task error, `result_too_large`: a redact job whose encoded result would not fit the 262144 bytes a client reads now ends `failed` with this code instead of returning a response no client accepts. Send fewer texts per job; text outside ASCII is escaped in the response and reaches the limit sooner.
+- A new task, `classify`: the sentiment of 1 to 32 texts per job, under the limits `embed` uses (8192 characters each, 200000 in all). It returns `{"model", "results": [{"label", "score"}]}` with one entry per text in input order, where `label` is `positive`, `neutral` or `negative` and `score` is that label's probability; text beyond the model's 512 tokens is truncated. In PHP, `Client::submitClassify()` submits it and `ClassifyResult::fromJob()` reads it. The ONNX backend runs an int8 conversion of `cardiffnlp/twitter-roberta-base-sentiment-latest`, pinned by revision and hash; the demo backend counts two fixed word lists and is not a model. The FrankenPHP example gains a `/classify` route. Nothing here measures how often the label is right (`docs/testing.md`).
 
 ### Changed
 
+- The ONNX worker now loads a fifth model when it starts, so its compose memory limit rises from 1536 MiB to 2048 MiB (`model-worker` and the published model image's service) and the model volume grows by about 128 MB. Before upgrading an ONNX deployment, run the model fetch again (a worker whose model directory lacks the classify files refuses to start) and allow about 180 MiB more memory per child (`docs/operations.md`).
 - The static analysis moves to ruff 0.17.6 (in `requirements-dev.txt` and its lock) and PHPStan 2.3.7. The CodeQL actions move to 4.39.4 and the Scorecard action to 2.6.0, each pinned to its release commit.
 
 ### Security
