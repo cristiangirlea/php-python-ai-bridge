@@ -118,7 +118,7 @@ class ValidationTests(unittest.TestCase):
     def test_valid_redact(self):
         for payload in [{"text": "hello"}, {"text": "hello", "entities": []},
                         {"text": "hello", "entities": ["PER", "ORG", "LOC"], "min_score": 0.5},
-                        {"text": "hello", "min_score": 1}]:
+                        {"text": "hello", "min_score": 1}, {"text": "hello", "min_score": 0}]:
             with self.subTest(payload=payload):
                 self.assertEqual(validate("redact", payload), payload)
 
@@ -129,7 +129,8 @@ class ValidationTests(unittest.TestCase):
                         {"text": "x", "entities": [1]}, {"text": "x", "entities": [["PER"]]},
                         {"text": "x", "min_score": -0.1}, {"text": "x", "min_score": 1.5},
                         {"text": "x", "min_score": True}, {"text": "x", "min_score": "0.9"},
-                        {"text": "x", "min_score": float("nan")}]:
+                        {"text": "x", "min_score": float("nan")}, {"text": "x", "min_score": float("inf")},
+                        {"text": "x", "min_score": 10 ** 400}, {"text": "x", "min_score": -(10 ** 400)}]:
             with self.subTest(payload=str(payload)[:60]), self.assertRaises(InvalidInput):
                 validate("redact", payload)
 
@@ -188,7 +189,7 @@ class ValidationTests(unittest.TestCase):
                 validate(task, {})
 
     def test_non_finite_test_delay_rejected(self):
-        for value in [float("nan"), float("inf"), True, -1, 11, "1"]:
+        for value in [float("nan"), float("inf"), True, -1, 11, "1", 10 ** 400, -(10 ** 400)]:
             with self.subTest(value=value), self.assertRaises(InvalidInput):
                 validate("test.delay", {"seconds": value}, True)
 
