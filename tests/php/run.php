@@ -20,6 +20,7 @@ use BridgeTests\FakeHttpClient;
 use BridgeTests\FakeResponse;
 use BridgeTests\FakeStream;
 use PhpAiBridge\BridgeException;
+use PhpAiBridge\ClassifyResult;
 use PhpAiBridge\Client;
 use PhpAiBridge\CurlTransport;
 use PhpAiBridge\EmbedResult;
@@ -143,6 +144,19 @@ rejects(fn () => $client->submitEmbed([1]), InvalidArgumentException::class);
 rejects(fn () => $client->submitEmbed([' ']), InvalidArgumentException::class);
 rejects(fn () => $client->submitEmbed(array_fill(0, 33, 'x')), InvalidArgumentException::class);
 rejects(fn () => $client->submitEmbed(array_fill(0, 26, str_repeat('y', 8000))), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify([]), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify(['key' => 'x']), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify([1 => 'x', 2 => 'y']), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify([1]), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify(['x', null]), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify(['x', ['y']]), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify(['']), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify(['x', " \n"]), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify(array_fill(0, 33, 'x')), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify(array_fill(0, 26, str_repeat('y', 8000))), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify([...array_fill(0, 25, str_repeat('y', 8000)), 'y']), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify(['x'], 99), InvalidArgumentException::class);
+rejects(fn () => $client->submitClassify(['x'], 300001), InvalidArgumentException::class);
 rejects(fn () => $client->submitRedact(''), InvalidArgumentException::class);
 rejects(fn () => $client->submitRedact(' '), InvalidArgumentException::class);
 rejects(fn () => $client->submitRedact(str_repeat('x', 8193)), InvalidArgumentException::class);
@@ -170,6 +184,7 @@ foreach (['', str_repeat('a', 129), 'has space', "line\nbreak", "\t", "\x7f", 'c
     rejects(fn () => $client->submit('rerank', ['query' => 'x', 'documents' => ['x']], 30000, $badKey), InvalidArgumentException::class);
     rejects(fn () => $client->submitRerank('x', ['x'], idempotencyKey: $badKey), InvalidArgumentException::class);
     rejects(fn () => $client->submitEmbed(['x'], idempotencyKey: $badKey), InvalidArgumentException::class);
+    rejects(fn () => $client->submitClassify(['x'], idempotencyKey: $badKey), InvalidArgumentException::class);
     rejects(fn () => $client->submitRedact('x', idempotencyKey: $badKey), InvalidArgumentException::class);
     rejects(fn () => $client->submitRedactBatch(['x'], idempotencyKey: $badKey), InvalidArgumentException::class);
 }
@@ -177,6 +192,10 @@ check(Client::codePoints('café: x') === 7 && Client::codePoints('') === 0, 'cod
 foreach ([fn () => $unreachable->submitRerank('x', array_fill(0, 512, 'doc')),
           fn () => $unreachable->submitRerank('x', ['a', 'b'], topK: 2, idempotencyKey: '!'),
           fn () => $unreachable->submitEmbed(array_fill(0, 32, 'text'), idempotencyKey: str_repeat('~', 128)),
+          // The most texts a classify job takes, and the most bytes: 25 texts of 8000 are exactly the total.
+          fn () => $unreachable->submitClassify(array_fill(0, 32, 'text'), idempotencyKey: 'key-0'),
+          fn () => $unreachable->submitClassify(array_fill(0, 25, str_repeat('y', 8000)), 100),
+          fn () => $unreachable->submitClassify(["caf\u{e9} \u{1F600}", str_repeat('x', 8192)], 300000),
           // 8192 code points of two bytes each is the largest accepted text.
           fn () => $unreachable->submitRedact(str_repeat('é', 8192), ['PER', 'ORG', 'LOC'], 0.5, idempotencyKey: 'key-1'),
           // The most texts a batch takes, one of them the largest accepted text.
@@ -246,6 +265,76 @@ $rerankJob = sample();
 $rerankJob['status'] = 'succeeded';
 $rerankJob['result'] = ['model' => 'test', 'rankings' => [['index' => 0, 'score' => 1.0]]];
 rejects(fn () => EmbedResult::fromJob(Job::fromArray($rerankJob), 1), BridgeException::class);
+
+// A typed classification result has one of the three labels and its probability per input text, in input order.
+$classified = sample();
+$classified['task'] = 'classify';
+$classified['status'] = 'succeeded';
+$labelled = [['label' => 'positive', 'score' => 0.9712], ['label' => 'neutral', 'score' => 1], ['label' => 'negative', 'score' => 0.3334]];
+$classified['result'] = ['model' => 'test', 'results' => $labelled];
+$typed = ClassifyResult::fromJob(Job::fromArray($classified), 3);
+check($typed->model === 'test' && $typed->results === $labelled, 'typed classify result keeps the worker\'s order');
+foreach (ClassifyResult::LABELS as $label) {
+    $data = $classified;
+    $data['result']['results'][0]['label'] = $label;
+    check(ClassifyResult::fromJob(Job::fromArray($data), 3)->results[0]['label'] === $label, 'every label the class names is read');
+}
+$one = $classified;
+$one['result']['results'] = [['label' => 'neutral', 'score' => 0.3333]];
+check(ClassifyResult::fromJob(Job::fromArray($one), 1)->results[0]['score'] === 0.3333, 'one text and the smallest score three labels allow are a result');
+// Whatever else an entry carries on the wire, the typed result exposes its label and score only.
+$extra = $classified;
+$extra['result']['results'][0] = ['score' => 0.9712, 'text' => 'the input', 'label' => 'positive', 'logits' => [0.1, 0.2, 3.5]];
+$extra['result']['results'][1]['index'] = 1;
+check(ClassifyResult::fromJob(Job::fromArray($extra), 3)->results === $labelled, 'a classify entry is its label and score, nothing else');
+$none = $classified;
+$none['result']['results'] = [];
+check(failure(fn () => ClassifyResult::fromJob(Job::fromArray($none), 0))->errorCode === 'invalid_response', 'no texts and no entries are not a classification');
+$full = $classified;
+$full['result']['results'] = array_fill(0, 32, $labelled[0]);
+check(count(ClassifyResult::fromJob(Job::fromArray($full), 32)->results) === 32, 'the largest batch is a result');
+foreach ([2, 4, 0, -1, 33] as $badCount) {
+    check(failure(fn () => ClassifyResult::fromJob(Job::fromArray($classified), $badCount))->errorCode === 'invalid_response', 'the text count must match the result');
+}
+$full['result']['results'][] = $labelled[0];
+check(failure(fn () => ClassifyResult::fromJob(Job::fromArray($full), 33))->errorCode === 'invalid_response', 'more entries than a job takes texts are refused');
+foreach ([['model' => ''], ['model' => 7], ['model' => null], ['results' => 'x'], ['results' => null],
+          ['results' => ['a' => $labelled[0], 'b' => $labelled[1], 'c' => $labelled[2]]],
+          ['results' => [$labelled[0], $labelled[1]]], ['results' => [...$labelled, $labelled[0]]],
+          ['results' => [$labelled[0], 'neutral', $labelled[2]]], ['results' => [$labelled[0], null, $labelled[2]]],
+          ['results' => [$labelled[0], ['score' => 0.5], $labelled[2]]], ['results' => [$labelled[0], ['label' => 'neutral'], $labelled[2]]],
+          ['results' => [['label' => 'POSITIVE', 'score' => 0.5], $labelled[1], $labelled[2]]],
+          ['results' => [['label' => 'mixed', 'score' => 0.5], $labelled[1], $labelled[2]]],
+          ['results' => [['label' => '', 'score' => 0.5], $labelled[1], $labelled[2]]],
+          ['results' => [['label' => 0, 'score' => 0.5], $labelled[1], $labelled[2]]],
+          ['results' => [['label' => ['positive'], 'score' => 0.5], $labelled[1], $labelled[2]]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => '0.5']]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => null]]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => true]]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => -0.0001]]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => 0]]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => 0.3332]]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => 1.0001]]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => 2]]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => INF]]],
+          ['results' => [$labelled[0], $labelled[1], ['label' => 'negative', 'score' => NAN]]]] as $bad) {
+    $data = $classified;
+    $data['result'] = array_replace($data['result'], $bad);
+    check(failure(fn () => ClassifyResult::fromJob(Job::fromArray($data), 3))->errorCode === 'invalid_response', 'invalid classify result');
+}
+foreach (['model', 'results'] as $missing) {
+    $data = $classified;
+    unset($data['result'][$missing]);
+    check(failure(fn () => ClassifyResult::fromJob(Job::fromArray($data), 3))->errorCode === 'invalid_response', 'a classify result needs its ' . $missing);
+}
+// No other task's result passes for a classification, and a classification passes for no other task's.
+check(failure(fn () => ClassifyResult::fromJob(Job::fromArray($embedded), 2))->errorCode === 'task_not_succeeded', 'a classify result needs a classify job');
+check(failure(fn () => ClassifyResult::fromJob(Job::fromArray(['task' => 'classify'] + $embedded), 2))->errorCode === 'invalid_response', 'an embedding is not a classification');
+check(failure(fn () => EmbedResult::fromJob(Job::fromArray($classified), 3))->errorCode === 'task_not_succeeded', 'a classification is not an embedding');
+$unfinished = ['status' => 'failed', 'result' => null, 'error' => ['code' => 'task_failed', 'message' => 'Task did not complete']] + $classified;
+check(failure(fn () => ClassifyResult::fromJob(Job::fromArray($unfinished), 3))->errorCode === 'task_not_succeeded', 'a classify result needs a succeeded job');
+$unfinished = ['status' => 'running', 'result' => null] + $classified;
+check(failure(fn () => ClassifyResult::fromJob(Job::fromArray($unfinished), 3))->errorCode === 'task_not_succeeded', 'a running classify job has no result yet');
 
 // A typed redaction result carries spans in code points of the original text, sorted and disjoint.
 $original = 'café: x@y.io';
@@ -429,6 +518,9 @@ $headers = ['Authorization' => 'Bearer ' . $token, 'Content-Type' => 'applicatio
 check($recording->calls === [['GET', 'http://worker:8090/v1/jobs/' . str_repeat('a', 32), $headers, null, 1500]], 'the transport gets method, URL, headers, no body and the request timeout');
 $viaTransport->submit('rerank', ['query' => 'q'], 30000);
 check($recording->calls[1][3] === '{"task":"rerank","input":{"query":"q"},"timeout_ms":30000}', 'the transport gets the JSON body');
+// Text that is not UTF-8 cannot be encoded, so a classify submission holding it ends before the transport is called.
+rejects(fn () => $viaTransport->submitClassify(['fine', "caf\xe9"]), JsonException::class);
+check(count($recording->calls) === 2, 'invalid UTF-8 in a classify text never reaches the transport');
 foreach ([[CURLE_OPERATION_TIMEDOUT, 50, false, TransportTimeout::class],
           [CURLE_OPERATION_TIMEDOUT, 1000, false, TransportTimeout::class],
           [CURLE_OPERATION_TIMEDOUT, 1500, true, TransportTimeout::class],

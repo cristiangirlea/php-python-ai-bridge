@@ -108,6 +108,23 @@ final class Client
     }
 
     /**
+     * Labels each of 1-MAX_TEXTS texts positive, neutral or negative, with that label's probability; read the job
+     * with ClassifyResult. The model reads a text's first 512 tokens.
+     *
+     * @param array<mixed> $texts
+     */
+    public function submitClassify(array $texts, int $timeoutMs = 30000, ?string $idempotencyKey = null): Job
+    {
+        if (!array_is_list($texts) || count($texts) < 1 || count($texts) > self::MAX_TEXTS) {
+            throw new \InvalidArgumentException('Expected 1-' . self::MAX_TEXTS . ' texts');
+        }
+        if (self::textBytes($texts, 'Texts') > self::MAX_TOTAL_BYTES) {
+            throw new \InvalidArgumentException('Texts must total at most ' . self::MAX_TOTAL_BYTES . ' bytes');
+        }
+        return $this->submit('classify', ['texts' => $texts], $timeoutMs, $idempotencyKey);
+    }
+
+    /**
      * Rules for structured identifiers run on every backend; entities and minScore only shape the optional model pass.
      *
      * @param array<mixed> $entities

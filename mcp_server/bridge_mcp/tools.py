@@ -1,4 +1,4 @@
-"""One MCP tool per allowlisted task. The tool list is a literal in this file: nothing is read from
+"""One MCP tool per allowlisted task that has one (classify has none). The tool list is a literal in this file: nothing is read from
 the worker, and the test-only tasks cannot appear whatever BRIDGE_TEST_TASKS says."""
 
 import functools
@@ -63,6 +63,8 @@ BACKENDS = {
                   "shared words only."),
         "redact": ("rules-only-not-a-model", "checksum and pattern rules only (card numbers, IBANs, emails, IPv4 "
                    "and IPv6 addresses, phone numbers). No model runs, so names, organisations and places are not found."),
+        # No tool offers classify: the entries keep this table equal to the worker's, and bridge_health lists them.
+        "classify": ("word-list-demo-not-a-model", "two short word lists counted per text, NOT a model."),
     },
     "onnx": {
         "rerank": (RERANK_NAMES[RERANK_CHOICE],
@@ -79,6 +81,9 @@ BACKENDS = {
                    "lower case or all capitals; the uncased model reads it once more ignoring case, which finds most "
                    "lower-case names the cased model misses. On an invented sample they masked every entity in "
                    "news-style sentences and terse records and four in five in informal messages (docs/testing.md)."),
+        "classify": ("Xenova/twitter-roberta-base-sentiment-latest:int8", "cardiffnlp/twitter-roberta-base-sentiment-latest "
+                     "(the int8 ONNX conversion published as Xenova/twitter-roberta-base-sentiment-latest) through ONNX "
+                     "Runtime on one CPU thread; English, truncated at 512 tokens; positive, neutral or negative."),
     },
 }
 

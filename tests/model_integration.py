@@ -1,7 +1,11 @@
 """Small model smoke test, not a ranking-quality benchmark."""
 
+import json
+from pathlib import Path
+
+from ai_bridge import tasks
 from integration import finished, request, wait_ready
-from model_cases import REDACT_TEXT, RERANK_CASES, SIMILAR_TEXTS, UNCASED_MASKED, UNCASED_TEXT
+from model_cases import CLASSIFY_CASES, REDACT_TEXT, RERANK_CASES, SIMILAR_TEXTS, UNCASED_MASKED, UNCASED_TEXT
 
 FRANCE = ["Bananas are yellow fruit.", "Paris is the capital of France.", "A car has four wheels."]
 
@@ -70,7 +74,25 @@ def main():
     # Precision guard: ordinary text must not grow spans.
     status, job, _ = request("/redact", {"text": "The weather is nice today and the meeting starts at noon."})
     assert finished(job["id"])["result"]["spans"] == []
-    print("PASS: 2 real ONNX ranking cases, a 70-document batched ranking with score parity, 1 embedding case and 3 redaction cases through HTTP -> FrankenPHP worker -> PHP client -> Python model")
+    # The worker's label order must be the pinned model's own id2label, from the config.json the fetcher verified.
+    config = json.loads((Path(__file__).resolve().parents[1] / ".cache/models/classify/config.json").read_text("utf-8"))
+    labels = config["id2label"]
+    assert [labels[str(index)] for index in range(len(labels))] == list(tasks.CLASSIFY_LABELS), labels
+    # One text per label, then the same three around a text that truncates: labels and scores must not move.
+    texts = [text for text, _ in CLASSIFY_CASES]
+    status, job, _ = request("/classify", {"texts": texts})
+    assert status == 202
+    done = finished(job["id"], 120)
+    result = done["result"]
+    assert result["model"] == "Xenova/twitter-roberta-base-sentiment-latest:int8", result["model"]
+    assert [entry["label"] for entry in result["results"]] == [label for _, label in CLASSIFY_CASES], result["results"]
+    assert all(0.5 < entry["score"] <= 1 for entry in result["results"]), result["results"]
+    assert done["progress"] == {"completed": 3, "total": 3}, done["progress"]
+    status, job, _ = request("/classify", {"texts": [texts[2], "long " * 1200, texts[0], texts[1]]})
+    assert status == 202
+    mixed = finished(job["id"], 120)["result"]["results"]
+    assert [mixed[2], mixed[3], mixed[0]] == result["results"], (mixed, result["results"])
+    print("PASS: 2 real ONNX ranking cases, a 70-document batched ranking with score parity, 1 embedding case, 3 redaction cases and 2 classification cases through HTTP -> FrankenPHP worker -> PHP client -> Python model")
 
 
 if __name__ == "__main__":

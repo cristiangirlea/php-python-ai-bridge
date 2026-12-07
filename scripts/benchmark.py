@@ -147,7 +147,7 @@ def main() -> None:
             rows.append((backend, label, RUNS, min(times), statistics.median(times), max(times), detail))
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     print(f"""Measured {now} UTC, commit `{os.environ.get("BENCH_COMMIT", "unknown")}`, runner: {os.environ.get("BENCH_RUNNER", "unspecified")}, CPU: {cpu_model()}.
-Limits: model-worker cpus=1, mem_limit=1536m, BRIDGE_CONCURRENCY=1; worker cpus=1, mem_limit=512m.
+Limits: model-worker cpus=1, mem_limit=2048m, BRIDGE_CONCURRENCY=1; worker cpus=1, mem_limit=512m.
 N={RUNS} sequential warm jobs per row, after one job of the case; wall time from POST /v1/jobs to the first GET showing a terminal state, polled every {POLL_S:g} s.
 
 | Backend | Case | N | min s | p50 s | max s | Note |

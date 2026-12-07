@@ -122,6 +122,8 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/v1/jobs", body, self.auth())[0], 202)
         body = json.dumps({"task": "redact", "input": {"text": "x", "entities": ["PER"], "min_score": 0.9}})
         self.assertEqual(self.request("POST", "/v1/jobs", body, self.auth())[0], 202)
+        body = json.dumps({"task": "classify", "input": {"texts": ["x", "y"]}})
+        self.assertEqual(self.request("POST", "/v1/jobs", body, self.auth())[0], 202)
 
     def test_invalid_bodies(self):
         for body in ["[]", "null", "{", '{"task":"rerank","task":"test.crash","input":{}}',
@@ -147,7 +149,19 @@ class HttpTests(unittest.TestCase):
                      '{"task":"redact","input":{"text":"x","texts":["x"]}}',
                      '{"task":"redact","input":{"entities":["PER"]}}',
                      '{"task":"redact","input":{"texts":["x"],"min_score":2}}',
-                     '{"task":"redact","input":{"texts":' + json.dumps(["x"] * 33) + '}}']:
+                     '{"task":"redact","input":{"texts":' + json.dumps(["x"] * 33) + '}}',
+                     '{"task":"classify","input":{}}',
+                     '{"task":"classify","input":{"texts":[]}}',
+                     '{"task":"classify","input":{"texts":"x"}}',
+                     '{"task":"classify","input":{"texts":{"0":"x"}}}',
+                     '{"task":"classify","input":{"texts":[1]}}',
+                     '{"task":"classify","input":{"texts":["x",""]}}',
+                     '{"task":"classify","input":{"texts":["x"],"labels":["positive"]}}',
+                     '{"task":"classify","input":{"text":"x"}}',
+                     '{"task":"classify","input":{"texts":["\\ud800"]}}',
+                     '{"task":"classify","input":{"texts":["' + "x" * 8193 + '"]}}',
+                     '{"task":"classify","input":{"texts":' + json.dumps(["x"] * 33) + '}}',
+                     '{"task":"classify","input":{"texts":' + json.dumps(["y" * 8000] * 25 + ["y"]) + '}}']:
             with self.subTest(body=body):
                 self.assertEqual(self.request("POST", "/v1/jobs", body, self.auth())[0], 400)
 
@@ -169,6 +183,43 @@ class HttpTests(unittest.TestCase):
             {"text": "nothing here", "spans": []},
             {"text": "host [IPV4]", "spans": [{"start": 5, "end": 13, "label": "IPV4", "source": "rule:ipv4",
                                                "score": 1.0}]}]})
+
+    def finish(self, job):
+        deadline = time.monotonic() + 30
+        while job["status"] not in jobs.TERMINAL:
+            self.assertLess(time.monotonic(), deadline, "the job did not finish")
+            time.sleep(0.01)
+            status, job = self.request("GET", "/v1/jobs/" + job["id"], headers=self.auth())
+            self.assertEqual(status, 200)
+        return job
+
+    def test_classify_returns_one_label_and_score_per_text_in_order(self):
+        texts = ["I love it, great", "caf\u00e9 \U0001F600 opens at nine", "awful, I hate it"]
+        status, job = self.request("POST", "/v1/jobs", json.dumps({"task": "classify", "input": {"texts": texts}}),
+                                   self.auth())
+        self.assertEqual((status, job["task"], job["status"]), (202, "classify", "queued"))
+        job = self.finish(job)
+        self.assertEqual((job["status"], job["error"]), ("succeeded", None))
+        self.assertEqual(job["progress"], {"completed": 3, "total": 3})
+        self.assertEqual(list(job["result"]), ["model", "results"])
+        self.assertEqual(job["result"]["model"], "word-list-demo-not-a-model")
+        self.assertEqual([entry["label"] for entry in job["result"]["results"]], ["positive", "neutral", "negative"])
+        for entry in job["result"]["results"]:
+            self.assertEqual(list(entry), ["label", "score"])
+            self.assertIs(type(entry["score"]), float)
+            self.assertTrue(0 <= entry["score"] <= 1)
+
+    def test_classify_accepts_the_limits_and_a_repeat_gives_the_same_result(self):
+        for texts in (["x"] * 32, ["y" * 8192], ["y" * 8000] * 25):
+            with self.subTest(texts=len(texts)):
+                body = json.dumps({"task": "classify", "input": {"texts": texts}})
+                results = []
+                for _ in range(2):
+                    status, job = self.request("POST", "/v1/jobs", body, self.auth())
+                    self.assertEqual(status, 202)
+                    results.append(self.finish(job)["result"])
+                self.assertEqual(len(results[0]["results"]), len(texts))
+                self.assertEqual(results[0], results[1])
 
     def test_repeated_idempotency_key_returns_202_with_existing_job(self):
         body = json.dumps({"task": "rerank", "input": {"query": "x", "documents": ["x"]}, "idempotency_key": "http-k1"})
@@ -1045,7 +1096,7 @@ class StartupTests(unittest.TestCase):
 
     def test_missing_models_names_each_directory_without_both_files(self):
         with tempfile.TemporaryDirectory() as root:
-            self.models(root, ["rerank", "embed", "redact"])
+            self.models(root, ["rerank", "embed", "redact", "classify"])
             os.makedirs(os.path.join(root, "redact-uncased"))
             open(os.path.join(root, "redact-uncased", "tokenizer.json"), "w").close()
             self.assertEqual(tasks.missing_models(root), ["redact-uncased"])
@@ -1053,7 +1104,7 @@ class StartupTests(unittest.TestCase):
 
     def test_reranker_setting_selects_files_and_rejects_unknown_values(self):
         with tempfile.TemporaryDirectory() as root:
-            self.models(root, ["rerank-minilm-l6", "embed", "redact", "redact-uncased"])
+            self.models(root, ["rerank-minilm-l6", "embed", "redact", "redact-uncased", "classify"])
             with patch.dict(os.environ, {"BRIDGE_RERANK_MODEL": "minilm-l6"}):
                 self.assertEqual(tasks.missing_models(root), [])
                 self.start("onnx", root)
@@ -1076,7 +1127,7 @@ class StartupTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as raised:
                 self.start("onnx", root)
         message = str(raised.exception.code)
-        self.assertIn("redact-uncased", message)
+        self.assertIn("lacks the model files for redact-uncased, classify;", message)
         self.assertIn("fetcher", message)
         self.assertNotIn(TOKEN, message)
 
@@ -1452,7 +1503,8 @@ class MetricsHttpTests(unittest.TestCase):
         statuses = {dict(labels)["status"] for _, labels in families["bridge_jobs_total"][1]}
         self.assertEqual(statuses, {"succeeded", "failed", "timed_out", "cancelled"})
         tasks = {dict(labels)["task"] for _, labels in families["bridge_jobs_total"][1]}
-        self.assertEqual(tasks, {"rerank", "embed", "redact", "test.delay", "test.crash", "test.error", "test.inspect"})
+        self.assertEqual(tasks, {"rerank", "embed", "redact", "classify", "test.delay", "test.crash", "test.error",
+                                 "test.inspect"})
 
     def test_counters_and_histograms_move_with_the_jobs_and_nothing_of_a_job_is_exposed(self):
         _, before = self.scrape()

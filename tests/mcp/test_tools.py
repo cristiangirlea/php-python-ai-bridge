@@ -98,7 +98,18 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.structured_content["backend"], "lexical")
         self.assertEqual(result.structured_content["protocol"], 1)
         self.assertEqual(result.structured_content["models"], {
-            "rerank": "lexical-demo-not-a-model", "embed": "hashing-bow-not-a-model", "redact": "rules-only-not-a-model"})
+            "rerank": "lexical-demo-not-a-model", "embed": "hashing-bow-not-a-model", "redact": "rules-only-not-a-model",
+            "classify": "word-list-demo-not-a-model"})
+
+    async def test_the_worker_s_classify_task_is_not_a_tool(self):
+        for backend in ("lexical", "onnx"):
+            with self.subTest(backend=backend):
+                listed = await self.tools(build_server(self.bridge, backend=backend, root=None, timeout_ms=10000))
+                self.assertEqual(sorted(tool.name for tool in listed), sorted(TOOL_NAMES))
+                self.assertFalse(any("classify" in tool.name for tool in listed))
+                described = " ".join(tool.description or "" for tool in listed)
+                self.assertNotIn("word-list-demo-not-a-model", described)
+                self.assertNotIn("sentiment", described)
 
     async def test_rerank_by_value_returns_only_the_top_k_with_snippets(self):
         documents = ["no match"] * 10 + ["needle token"]

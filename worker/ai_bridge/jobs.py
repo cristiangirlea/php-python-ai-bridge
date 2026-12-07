@@ -45,7 +45,8 @@ IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,128}")
 INSTANCE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,15}")
 JOB_ID = r"(?:[a-z0-9][a-z0-9-]{0,15}-)?[a-f0-9]{32}"
 # Each backend's warm-up, as the (directory, max_length, stride) keys tasks._onnx caches by; a test keeps both in step.
-WARM_UP = {"onnx": (("rerank", 512, 0), ("embed", 256, 0), ("redact", 512, 64), ("redact-uncased", 512, 64))}
+WARM_UP = {"onnx": (("rerank", 512, 0), ("embed", 256, 0), ("redact", 512, 64), ("redact-uncased", 512, 64),
+                    ("classify", 512, 0))}
 # The owner is a token's name, never its value; _open_db gives a table from before owners the column, rows to "default".
 _SCHEMA = """CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY, task TEXT NOT NULL, status TEXT NOT NULL, result TEXT, error TEXT, progress TEXT,

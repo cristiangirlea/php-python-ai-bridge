@@ -149,6 +149,35 @@ class ValidationTests(unittest.TestCase):
             with self.subTest(payload=str(payload)[:60]), self.assertRaises(InvalidInput):
                 validate("redact", payload)
 
+    def test_valid_classify(self):
+        for payload in [{"texts": ["hello"]}, {"texts": ["x"] * 32}, {"texts": ["y" * 8192]},
+                        {"texts": ["y" * 8000] * 25}, {"texts": ["caf\u00e9 \U0001F600", "\u4f60\u597d"]}]:
+            with self.subTest(payload=str(payload)[:60]):
+                self.assertEqual(validate("classify", payload), payload)
+
+    def test_classify_invalid_contracts(self):
+        for payload in [None, [], {}, {"texts": []}, {"texts": "Paris"}, {"texts": {"0": "x"}}, {"texts": [1]},
+                        {"texts": [None]}, {"texts": [["x"]]}, {"texts": [""]}, {"texts": ["x", " \n"]},
+                        {"texts": ["x"] * 33}, {"texts": ["x" * 8193]}, {"texts": ["y" * 8000] * 25 + ["y"]},
+                        {"texts": ["\ud800"]}, {"texts": ["x"], "extra": 1}, {"texts": ["x"], "labels": ["positive"]},
+                        {"text": "x"}, {"text": "x", "texts": ["x"]}]:
+            with self.subTest(payload=str(payload)[:60]), self.assertRaises(InvalidInput):
+                validate("classify", payload)
+
+    def test_classify_answers_with_the_messages_embed_and_batch_redact_use(self):
+        for payload, message in [({"texts": []}, "texts must contain 1-32 strings"),
+                                 ({"texts": ["x" * 8193]}, "each text must contain 1-8192 characters"),
+                                 ({"texts": ["\ud800"]}, "each text must be valid Unicode text"),
+                                 ({"texts": ["y" * 8000] * 26}, "texts must total at most 200000 characters"),
+                                 ({"texts": ["x"], "extra": 1}, "classify requires only texts")]:
+            with self.subTest(message=message), self.assertRaises(InvalidInput) as raised:
+                validate("classify", payload)
+            self.assertEqual(str(raised.exception), message)
+            for task in () if "extra" in payload else ("embed", "redact"):
+                with self.subTest(message=message, task=task), self.assertRaises(InvalidInput) as shared:
+                    validate(task, payload)
+                self.assertEqual(str(shared.exception), message)
+
     def test_tests_are_disabled_by_default(self):
         with self.assertRaises(InvalidInput):
             validate("test.crash", {})
@@ -886,6 +915,229 @@ class RedactBatchTests(unittest.TestCase):
                           [("model:PER", 0.6), ("model:ORG", 0.95)]])
 
 
+class ClassifyDemoTests(unittest.TestCase):
+    """The demo backend counts words from two short lists; it stands in for the model, it is not one."""
+
+    @staticmethod
+    def classify(texts, events=None):
+        return execute("classify", {"texts": texts}, "lexical", "",
+                       (lambda completed, total: events.append((completed, total))) if events is not None
+                       else lambda *_: None)
+
+    def labels(self, texts):
+        return [entry["label"] for entry in self.classify(texts)["results"]]
+
+    def test_the_three_labels_are_told_apart_and_the_demo_names_itself(self):
+        result = self.classify(["I love this, it is great", "The parcel arrives on Tuesday", "This is awful, I hate it"])
+        self.assertEqual(list(result), ["model", "results"])
+        self.assertEqual(result["model"], "word-list-demo-not-a-model")
+        self.assertEqual([list(entry) for entry in result["results"]], [["label", "score"]] * 3)
+        self.assertEqual([entry["label"] for entry in result["results"]], ["positive", "neutral", "negative"])
+
+    def test_words_of_both_kinds_or_of_neither_are_neutral_and_the_majority_decides(self):
+        self.assertEqual(self.labels(["good and bad", "the invoice", "good, great, but bad", "bad, awful, but good"]),
+                         ["neutral", "neutral", "positive", "negative"])
+
+    def test_case_and_punctuation_do_not_matter_and_only_whole_words_count(self):
+        self.assertEqual(self.labels(["GREAT!", "Terrible...", "goodness badly", "Great\u2014but TERRIBLE"]),
+                         ["positive", "negative", "neutral", "neutral"])
+
+    def test_results_keep_input_order_and_a_text_scores_the_same_in_any_company(self):
+        texts = ["bad", "good", "plain", "good", "awful bad", "great good love"]
+        results = self.classify(texts)["results"]
+        self.assertEqual([entry["label"] for entry in results],
+                         ["negative", "positive", "neutral", "positive", "negative", "positive"])
+        self.assertEqual(results[1], results[3])
+        for text, entry in zip(texts, results):
+            with self.subTest(text=text):
+                self.assertEqual(self.classify([text])["results"], [entry])
+        self.assertEqual(self.classify(texts[::-1])["results"], results[::-1])
+
+    def test_the_score_is_the_label_s_share_of_a_softmax_rounded_to_four_decimals(self):
+        results = self.classify(["good", "good great love", "plain", "good bad"])["results"]
+        # One positive word: the logits are (0, 0.5, 1) for negative, neutral, positive.
+        self.assertEqual(results[0], {"label": "positive", "score": round(math.e / (1 + math.exp(0.5) + math.e), 4)})
+        self.assertEqual(results[1]["score"], round(math.exp(3) / (1 + math.exp(0.5) + math.exp(3)), 4))
+        self.assertEqual(results[2], {"label": "neutral", "score": round(math.exp(0.5) / (2 + math.exp(0.5)), 4)})
+        self.assertEqual(results[3], {"label": "neutral", "score": round(math.exp(1.5) / (2 * math.e + math.exp(1.5)), 4)})
+        for entry in results:
+            self.assertIs(type(entry["score"]), float)
+            self.assertTrue(1 / 3 < entry["score"] <= 1.0)
+            self.assertEqual(round(entry["score"], 4), entry["score"])
+
+    def test_a_text_of_one_word_repeated_to_the_limit_stays_a_finite_probability(self):
+        results = self.classify([("good " * 1639)[:8192], ("bad " * 2048)[:8192]])["results"]
+        self.assertEqual(results, [{"label": "positive", "score": 1.0}, {"label": "negative", "score": 1.0}])
+
+    def test_non_ascii_and_astral_text_is_classified_not_refused(self):
+        texts = ["caf\u00e9 \U0001F600 good", "\u4f60\u597d\u4e16\u754c", "\U0001F600" * 8192, "\u200b", "na\u00efve bad \U0001F4A9"]
+        self.assertEqual(self.labels(texts), ["positive", "neutral", "neutral", "neutral", "negative"])
+
+    def test_the_largest_batch_returns_one_entry_per_text(self):
+        texts = [("good" if index % 2 else "bad") + f" item {index}" for index in range(MAX_TEXTS)]
+        results = self.classify(texts)["results"]
+        self.assertEqual(len(results), 32)
+        self.assertEqual([entry["label"] for entry in results], ["negative", "positive"] * 16)
+
+    def test_progress_counts_the_texts(self):
+        events = []
+        self.classify(["good", "bad", "plain"], events)
+        self.assertEqual(events, [(0, 3), (1, 3), (2, 3), (3, 3)])
+
+    def test_a_second_run_gives_the_same_result(self):
+        texts = ["I love it", "it broke", "caf\u00e9"]
+        self.assertEqual(self.classify(texts), self.classify(texts))
+
+    def test_the_largest_result_is_far_inside_a_response(self):
+        result = self.classify(["good"] * MAX_TEXTS)
+        self.assertLess(len(json.dumps(result, separators=(",", ":"))), 4096)
+
+
+class ClassifyOnnxTests(unittest.TestCase):
+    """Drives the model path with a stub tokenizer and session, so the label order, the softmax and one text per
+    forward pass are covered without the model."""
+
+    NAMES = {"input_ids", "attention_mask"}
+
+    class Encoding:
+        def __init__(self, ids, attention_mask):
+            self.ids, self.attention_mask, self.type_ids = ids, attention_mask, [0] * len(ids)
+
+    class Tokenizer:
+        def __init__(self):
+            self.calls = []
+
+        def encode_batch(self, texts):
+            self.calls.append(list(texts))
+            # One token per character between the two special tokens, cut to 512 like enable_truncation() and padded
+            # to the longest in the call like enable_padding().
+            lengths = [min(len(text) + 2, 512) for text in texts]
+            return [ClassifyOnnxTests.Encoding([5] * length + [1] * (max(lengths) - length),
+                                               [1] * length + [0] * (max(lengths) - length)) for length in lengths]
+
+    class Logits:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def tolist(self):
+            return self.rows
+
+    class Session:
+        """Logits by the number of attended tokens: 3 is negative, 4 neutral, 5 positive, anything else neutral.
+        Rows sharing a pass shift each other, as they do in the dynamically quantized model."""
+
+        ROWS = {3: [2.0, 0.5, -1.0], 4: [0.0, 3.0, 1.0], 5: [-2.0, 0.0, 4.0]}
+
+        def __init__(self, rows=None, short=False, extra=False):
+            self.shapes, self.keys, self.rows, self.short, self.extra = [], [], rows, short, extra
+
+        def get_outputs(self):
+            return [SimpleNamespace(name="logits")]
+
+        def run(self, _, inputs):
+            self.keys.append(set(inputs))
+            self.shapes.append((len(inputs["input_ids"]), len(inputs["input_ids"][0])))
+            shift = 0.25 * (len(inputs["attention_mask"]) - 1)
+            rows = [self.rows or [value + shift * index for index, value in
+                                  enumerate(self.ROWS.get(sum(mask), [0.0, 9.0, 0.0]))]
+                    for mask in inputs["attention_mask"]]
+            return [ClassifyOnnxTests.Logits(rows[:-1] if self.short else rows + rows[-1:] if self.extra else rows)]
+
+    @staticmethod
+    def tensors(encodings):
+        return {"input_ids": [item.ids for item in encodings],
+                "attention_mask": [item.attention_mask for item in encodings],
+                "token_type_ids": [item.type_ids for item in encodings]}
+
+    def classify(self, texts, session=None, events=None):
+        tokenizer, session = self.Tokenizer(), session or self.Session()
+        with patch.object(tasks, "_onnx", return_value=(tokenizer, session, self.NAMES)) as onnx, \
+                patch.object(tasks, "_tensors", self.tensors):
+            result = execute("classify", {"texts": texts}, "onnx", "/unused",
+                             (lambda completed, total: events.append((completed, total))) if events is not None
+                             else lambda *_: None)
+        onnx.assert_called_once_with(Path("/unused") / "classify", 512)
+        return result, tokenizer, session
+
+    def test_the_label_order_is_the_pinned_model_s_id2label(self):
+        # config.json of both pinned repositories: {"0": "negative", "1": "neutral", "2": "positive"}.
+        self.assertEqual(tasks.CLASSIFY_LABELS, ("negative", "neutral", "positive"))
+
+    def test_each_text_takes_the_label_of_its_largest_logit_in_input_order(self):
+        result, _, _ = self.classify(["a", "abc", "ab", "abc"])
+        self.assertEqual(list(result), ["model", "results"])
+        self.assertEqual(result["model"], "Xenova/twitter-roberta-base-sentiment-latest:int8")
+        self.assertEqual([entry["label"] for entry in result["results"]], ["negative", "positive", "neutral", "positive"])
+        self.assertEqual([list(entry) for entry in result["results"]], [["label", "score"]] * 4)
+
+    def test_the_score_is_the_softmax_probability_of_the_label_rounded_to_four_decimals(self):
+        result, _, _ = self.classify(["a", "ab", "abc"])
+        expected = [math.exp(2.0) / (math.exp(2.0) + math.exp(0.5) + math.exp(-1.0)),
+                    math.exp(3.0) / (1 + math.exp(3.0) + math.e),
+                    math.exp(4.0) / (math.exp(-2.0) + 1 + math.exp(4.0))]
+        self.assertEqual([entry["score"] for entry in result["results"]], [round(value, 4) for value in expected])
+
+    def test_extreme_logits_stay_finite_probabilities(self):
+        for rows, expected in [([1000.0, -1000.0, 0.0], {"label": "negative", "score": 1.0}),
+                               ([-1e30, -1e30, -1e30 + 1e15], {"label": "positive", "score": 1.0}),
+                               ([0.0, 0.0, 0.0], {"label": "negative", "score": 0.3333})]:
+            with self.subTest(rows=rows):
+                self.assertEqual(self.classify(["x"], self.Session(rows=rows))[0]["results"], [expected])
+
+    def test_the_model_is_given_only_the_inputs_it_names(self):
+        _, _, session = self.classify(["a", "ab"])
+        self.assertEqual(session.keys, [{"input_ids", "attention_mask"}] * len(session.shapes))
+
+    def test_the_largest_batch_runs_one_text_per_forward_pass(self):
+        # Peak memory is then one text's, and no text's score depends on the others of its job.
+        self.assertEqual(tasks.CLASSIFY_BATCH_SIZE, 1)
+        texts = ["x" * (index % 3 + 1) for index in range(MAX_TEXTS)]
+        result, tokenizer, session = self.classify(texts)
+        self.assertEqual(len(result["results"]), 32)
+        self.assertEqual(tokenizer.calls, [[text] for text in texts])
+        # Each pass is as wide as its own text, the two special tokens included: nothing is padded.
+        self.assertEqual(session.shapes, [(1, len(text) + 2) for text in texts])
+        self.assertEqual([entry["label"] for entry in result["results"]], ["negative", "neutral", "positive"] * 10 + ["negative", "neutral"])
+
+    def test_a_batch_where_every_text_truncates_runs_at_the_model_s_512_tokens(self):
+        result, _, session = self.classify(["y" * 6000] * MAX_TEXTS)
+        self.assertEqual({width for _, width in session.shapes}, {512})
+        self.assertEqual(sum(rows for rows, _ in session.shapes), 32)
+        self.assertEqual(result["results"], [{"label": "neutral", "score": 0.9998}] * 32)
+
+    def test_a_text_classifies_the_same_alone_and_in_any_company(self):
+        texts = ["a", "abc", "ab", "abcdefgh"]
+        together = self.classify(texts)[0]["results"]
+        for text, entry in zip(texts, together):
+            with self.subTest(text=text):
+                self.assertEqual(self.classify([text])[0]["results"], [entry])
+        self.assertEqual(self.classify(texts[::-1])[0]["results"], together[::-1])
+        # The stub is not what makes this pass: two texts in one pass do shift each other.
+        with patch.object(tasks, "CLASSIFY_BATCH_SIZE", 2):
+            self.assertNotEqual(self.classify(texts)[0]["results"], together)
+
+    def test_progress_counts_texts_and_ends_on_the_total(self):
+        events = []
+        self.classify(["x"] * 11, events=events)
+        self.assertEqual(events, [(completed, 11) for completed in range(12)])
+
+    def test_a_second_run_gives_the_same_result(self):
+        texts = ["a", "ab", "caf\u00e9 \U0001F600"]
+        self.assertEqual(self.classify(texts)[0], self.classify(texts)[0])
+
+    def test_output_the_model_should_never_give_fails_the_task(self):
+        for name, session in [("one row short", self.Session(short=True)),
+                              ("one row more than texts", self.Session(extra=True)),
+                              ("two classes", self.Session(rows=[0.1, 0.9])),
+                              ("four classes", self.Session(rows=[0.1, 0.2, 0.3, 0.4])),
+                              ("not a number", self.Session(rows=[float("nan"), 0.0, 0.0])),
+                              ("infinite", self.Session(rows=[float("inf"), 0.0, 0.0]))]:
+            with self.subTest(name=name), self.assertRaises(ValueError) as raised:
+                self.classify(["a", "ab"], session)
+            # No model output and no text is quoted in what is raised.
+            self.assertRegex(str(raised.exception), r"^model returned [a-z -]+$")
+
+
 class ModelNameTests(unittest.TestCase):
     """Every result names its model from one table, which the MCP server's table is checked against."""
 
@@ -895,13 +1147,15 @@ class ModelNameTests(unittest.TestCase):
         self.assertEqual(set(MODEL_NAMES), {"lexical", "onnx"})
         for backend, names in MODEL_NAMES.items():
             with self.subTest(backend=backend):
-                self.assertEqual(set(names), {"rerank", "embed", "redact"})
+                self.assertEqual(set(names), {"rerank", "embed", "redact", "classify"})
                 self.assertTrue(all(isinstance(name, str) and name for name in names.values()))
 
     def test_lexical_results_report_the_names_in_the_table(self):
         from ai_bridge.tasks import MODEL_NAMES
 
-        payloads = {"rerank": {"query": "x", "documents": ["x"]}, "embed": {"texts": ["x"]}, "redact": {"text": "x"}}
+        payloads = {"rerank": {"query": "x", "documents": ["x"]}, "embed": {"texts": ["x"]}, "redact": {"text": "x"},
+                    "classify": {"texts": ["x"]}}
+        self.assertEqual(set(payloads), set(MODEL_NAMES["lexical"]))
         for task, payload in payloads.items():
             with self.subTest(task=task):
                 result = execute(task, payload, "lexical", "", lambda *_: None)
@@ -1020,6 +1274,25 @@ class JobsTests(unittest.TestCase):
         self.assertEqual([entry["text"] for entry in done["result"]["results"]],
                          ["call [PHONE]", "nothing here", "[EMAIL]"])
         self.assertEqual(done["progress"], {"completed": 3, "total": 3})
+
+    def test_classify_through_the_store_reports_progress_and_repeats_itself(self):
+        texts = ["I love this", "the meeting is at noon", "this is terrible", "caf\u00e9 \U0001F600"]
+        done = self.wait(self.store.submit("classify", {"texts": texts})["id"])
+        self.assertEqual((done["status"], done["error"]), ("succeeded", None))
+        self.assertEqual(done["result"]["model"], "word-list-demo-not-a-model")
+        self.assertEqual([entry["label"] for entry in done["result"]["results"]],
+                         ["positive", "neutral", "negative", "neutral"])
+        self.assertEqual(done["progress"], {"completed": 4, "total": 4})
+        again = self.wait(self.store.submit("classify", {"texts": texts})["id"])
+        self.assertNotEqual(again["id"], done["id"])
+        self.assertEqual(again["result"], done["result"])
+        self.assertEqual(self.store.snapshot()["jobs"]["default", "classify", "succeeded"], 2)
+
+    def test_invalid_classify_input_is_refused_before_a_job_exists(self):
+        for payload in [{"texts": []}, {"texts": ["x"] * 33}, {"texts": ["x" * 8193]}, {"texts": ["x"], "extra": 1}]:
+            with self.subTest(payload=str(payload)[:40]), self.assertRaises(InvalidInput):
+                self.store.submit("classify", payload)
+        self.assertEqual(self.store.snapshot()["submitted"]["default", "classify"], 0)
 
     def test_a_redact_result_no_client_could_read_fails_as_result_too_large(self):
         done = self.wait(self.store.submit("redact", {"texts": ["\U0001F600" * 8192] * 3})["id"])
@@ -1329,6 +1602,15 @@ class JobsTests(unittest.TestCase):
         self.store = JobStore(Settings(backend="onnx", model_dir="/missing-model"))
         job = self.store.submit("rerank", {"query": "x", "documents": ["x"]})
         self.assertEqual(self.wait(job["id"])["error"]["code"], "task_failed")
+
+    def test_a_classify_job_that_fails_says_nothing_of_its_texts(self):
+        self.store.close()
+        self.store = JobStore(Settings(backend="onnx", model_dir="/missing-model"))
+        done = self.wait(self.store.submit("classify", {"texts": ["sentinel-text one", "sentinel-text two"]})["id"])
+        self.assertEqual((done["status"], done["result"]), ("failed", None))
+        self.assertEqual(done["error"], {"code": "task_failed", "message": "Task did not complete"})
+        self.assertEqual(done["progress"], {"completed": 0, "total": 2})
+        self.assertNotIn("sentinel", str(done))
 
     def test_retained_results_do_not_consume_active_capacity(self):
         self.store.close()
@@ -2417,7 +2699,7 @@ class MetricsSnapshotTests(unittest.TestCase):
 
     def test_a_fresh_store_reports_every_series_at_zero(self):
         snapshot = self.wait_pool(1, 1)
-        tasks = ("rerank", "embed", "redact", "test.delay", "test.crash", "test.error", "test.inspect")
+        tasks = ("rerank", "embed", "redact", "classify", "test.delay", "test.crash", "test.error", "test.inspect")
         self.assertEqual(snapshot["tasks"], tasks)
         self.assertEqual(snapshot["jobs"], {("default", task, status): 0 for task in tasks
                                             for status in ("succeeded", "failed", "timed_out", "cancelled")})
@@ -2434,8 +2716,8 @@ class MetricsSnapshotTests(unittest.TestCase):
             snapshot = store.snapshot()
         finally:
             store.close()
-        self.assertEqual(snapshot["tasks"], ("rerank", "embed", "redact"))
-        self.assertEqual(set(snapshot["duration"]), {"rerank", "embed", "redact"})
+        self.assertEqual(snapshot["tasks"], ("rerank", "embed", "redact", "classify"))
+        self.assertEqual(set(snapshot["duration"]), {"rerank", "embed", "redact", "classify"})
 
     def test_each_terminal_status_is_counted_once(self):
         succeeded = self.wait(self.store.submit("test.delay", {"seconds": 0})["id"])
@@ -2777,6 +3059,29 @@ class WarmUpTests(unittest.TestCase):
                 replies.append(self.recv(parent))
         self.assertEqual(replies[-1], ("j", "error", "task_failed"))
 
+    def test_a_classify_job_that_fails_on_its_second_text_is_task_failed_with_no_partial_result(self):
+        class Session(ClassifyOnnxTests.Session):
+            def run(self, _, inputs):
+                if self.shapes:
+                    raise RuntimeError("cannot score sentinel-text two")
+                return super().run(_, inputs)
+
+        loaded = ClassifyOnnxTests.Tokenizer(), Session(), ClassifyOnnxTests.NAMES
+        with patch.object(tasks, "_onnx", return_value=loaded), \
+                patch.object(tasks, "_tensors", ClassifyOnnxTests.tensors):
+            parent = self.serve("onnx", "/m")
+            self.assertEqual(self.recv(parent), (None, "ready", None))
+            self.assertEqual(self.recv(parent), (None, "loaded", None))
+            parent.send(("j", "classify", {"texts": ["sentinel-text one", "sentinel-text two"]}))
+            replies = [self.recv(parent)]
+            while replies[-1][1] in ("started", "progress"):
+                replies.append(self.recv(parent))
+        # The first text was scored and counted, then the job ends with the fixed code: no entry for it, no text.
+        self.assertEqual(replies, [("j", "started", None), ("j", "progress", {"completed": 0, "total": 2}),
+                                   ("j", "progress", {"completed": 1, "total": 2}), ("j", "error", "task_failed")])
+        self.assertNotIn("sentinel", str(replies))
+        self.assertFalse(parent.poll(0.2), "the child sent more after the failure")
+
     def test_the_warm_up_loads_exactly_what_the_onnx_tasks_look_up(self):
         looked_up = []
 
@@ -2791,7 +3096,8 @@ class WarmUpTests(unittest.TestCase):
             raise Found
 
         payloads = {"rerank": {"query": "q", "documents": ["d"]}, "embed": {"texts": ["t"]},
-                    "redact": {"text": "Ann went home", "entities": ["PER"]}}
+                    "redact": {"text": "Ann went home", "entities": ["PER"]}, "classify": {"texts": ["t"]}}
+        self.assertEqual(set(payloads), set(tasks.MODEL_NAMES["onnx"]))
         with patch.object(tasks, "_onnx", side_effect=record), patch.dict("sys.modules", {"numpy": Mock()}):
             for task, payload in payloads.items():
                 with self.subTest(task=task), self.assertRaises(Found):
@@ -2838,6 +3144,18 @@ class JobLogTests(unittest.TestCase):
         self.assertGreaterEqual(line["run_ms"], 270)
         self.assertLessEqual(line["queue_ms"] + line["run_ms"], elapsed_ms)
         self.assertNotIn("sentinel-input", self.text)
+
+    def test_a_classify_job_s_line_names_the_task_and_nothing_of_its_texts_or_labels(self):
+        job = self.store.submit("classify", {"texts": ["sentinel-input is wonderful", "sentinel-input is awful", "plain"]})
+        self.wait(job["id"])
+        self.assertEqual(self.store.get(job["id"])["status"], "succeeded")
+        line = self.lines()[job["id"]]
+        self.assertEqual(sorted(line), sorted(["ts", "level", "event", *log.EVENTS["job"]]))
+        self.assertEqual((line["task"], line["owner"], line["job_status"], line["level"]),
+                         ("classify", "default", "succeeded", "info"))
+        for leaked in ("sentinel", "wonderful", "awful", "positive", "neutral", "negative", "word-list", "score"):
+            with self.subTest(leaked=leaked):
+                self.assertNotIn(leaked, self.text)
 
     def test_a_job_that_never_started_has_no_queue_or_run_time(self):
         running = self.store.submit("test.delay", {"seconds": 2})

@@ -27,7 +27,7 @@ TARGETS = {"onnx": "http://model-worker:8090", "lexical": "http://worker:8090"}
 TASKS = {"rerank": CASES[0][2], "embed": CASES[3][2], "redact": CASES[4][2]}
 ORDER = ("rerank", "embed", "redact")
 # The compose limits of each named target, as scripts/benchmark.py states them; capacity and retention are the defaults.
-LIMITS = {"onnx": "model-worker cpus=1, mem_limit=1536m, BRIDGE_CONCURRENCY=1",
+LIMITS = {"onnx": "model-worker cpus=1, mem_limit=2048m, BRIDGE_CONCURRENCY=1",
           "lexical": "worker cpus=1, mem_limit=512m, BRIDGE_CONCURRENCY=2"}
 MAX_CONCURRENCY = 64
 TIMEOUT_MS = 120000

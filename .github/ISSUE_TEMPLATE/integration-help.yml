@@ -42,6 +42,7 @@ body:
         - label: Rerank
         - label: Embed
         - label: Redact
+        - label: Classify
   - type: textarea
     id: deployment
     attributes:

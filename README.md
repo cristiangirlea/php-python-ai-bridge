@@ -2,7 +2,7 @@
 
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/cristiangirlea/php-python-ai-bridge/badge)](https://scorecard.dev/viewer/?uri=github.com/cristiangirlea/php-python-ai-bridge)
 
-Scrub personal data from text before it reaches a hosted LLM, rerank the results of the search you already have, and embed text for an index you own: from PHP, on your own CPU, with no hosted AI account. A typed PHP client, with a Laravel service provider and a Symfony bundle, sends each job to a small Python worker in a locked-down container. Its ONNX image runs pinned models; the plain image runs the redaction rules and test backends only.
+Scrub personal data from text before it reaches a hosted LLM, rerank the results of the search you already have, embed text for an index you own, and label the sentiment of short texts: from PHP, on your own CPU, with no hosted AI account. A typed PHP client, with a Laravel service provider and a Symfony bundle, sends each job to a small Python worker in a locked-down container. Its ONNX image runs pinned models; the plain image runs the redaction rules and test backends only.
 
 ## Two things people use it for
 
@@ -41,19 +41,20 @@ Since 0.4.0 the worker is supported as an internal service for applications that
 
 ## What is implemented
 
-- PHP 8.2–8.5 client using cURL, with validated job objects and typed rerank, embedding and redaction results. Rerank accepts up to 512 candidate documents and an optional `top_k` so a large set narrows to a small result; the ONNX backend scores up to 32 pairs per forward pass (four for BGE).
+- PHP 8.2–8.5 client using cURL, with validated job objects and typed rerank, embedding, redaction and classification results. Rerank accepts up to 512 candidate documents and an optional `top_k` so a large set narrows to a small result; the ONNX backend scores up to 32 pairs per forward pass (four for BGE).
 - Python 3.12 service with an explicit task allowlist and a pool of warm child processes, one job per child at a time.
 - Text embedding: up to 32 texts per job return unit-length 384-dimensional vectors for an index the caller owns.
 - Redaction: checksum and pattern rules for card numbers, IBANs, emails, IPv4 and IPv6 addresses and phone numbers on every backend, plus named-entity masking with the int8 cased and uncased `bert-base-NER` models on the ONNX profile, for one text or up to 32 texts per job. Assistive, not a compliance control.
+- Sentiment classification: up to 32 texts per job each get `positive`, `neutral` or `negative` with that label's probability, from the int8 `twitter-roberta-base-sentiment-latest` model on the ONNX profile, which reads the first 512 tokens of a text. Its accuracy is not measured here.
 - Bounded concurrency, queue/result capacity, retention, request sizes and execution deadlines.
 - Cancellation, progress polling, crash detection and generic errors that omit internal exception text.
 - `GET /metrics` on the worker: aggregate job counts, queue depth, pool readiness and duration histograms in the Prometheus text format, behind the service token and carrying no job content; counters reset on restart ([the protocol](docs/protocol.md#metrics)).
 - Optional structured logging with `BRIDGE_LOG=json`: best effort, one JSON line on stderr per request and per finished job, plus start, drain and stop, with a fixed schema that never holds inputs, results, headers, query strings, tokens or exception text; off by default ([the protocol](docs/protocol.md#logging)).
 - A FrankenPHP example that submits work and returns a job ID immediately.
-- A stdio MCP server with one tool per task, a second client of the same protocol beside the PHP client, plus an index builder over the protocol and a `bridge_search` tool that searches what it built, returning offsets and snippets rather than vectors, a compose service that puts the pinned ONNX models behind it, and a ten-question evaluation for LLM hosts with a runner for the Claude Code CLI; see [the MCP guide](docs/mcp.md).
-- CPU inference with `cross-encoder/ms-marco-TinyBERT-L2-v2`, `sentence-transformers/all-MiniLM-L6-v2` and int8 `dslim/bert-base-NER` and `dslim/bert-base-NER-uncased` through ONNX Runtime, using pinned model files and wheel hashes.
+- A stdio MCP server with a tool for each of rerank, embed and redact, a second client of the same protocol beside the PHP client, plus an index builder over the protocol and a `bridge_search` tool that searches what it built, returning offsets and snippets rather than vectors, a compose service that puts the pinned ONNX models behind it, and a ten-question evaluation for LLM hosts with a runner for the Claude Code CLI; see [the MCP guide](docs/mcp.md).
+- CPU inference with `cross-encoder/ms-marco-TinyBERT-L2-v2`, `sentence-transformers/all-MiniLM-L6-v2` int8 `dslim/bert-base-NER` and `dslim/bert-base-NER-uncased`, and int8 `cardiffnlp/twitter-roberta-base-sentiment-latest` through ONNX Runtime, using pinned model files and wheel hashes.
 
-The default backends are **`lexical-demo-not-a-model`** for reranking and **`hashing-bow-not-a-model`** for embedding, deterministic word overlap and feature hashing for testing the integration, and **`rules-only-not-a-model`** for redaction, which runs the real checksum and pattern rules but no model. None of them is described as AI. Enable the optional model profile below for real inference.
+The default backends are **`lexical-demo-not-a-model`** for reranking and **`hashing-bow-not-a-model`** for embedding, deterministic word overlap and feature hashing for testing the integration, **`rules-only-not-a-model`** for redaction, which runs the real checksum and pattern rules but no model, and **`word-list-demo-not-a-model`** for classification, which counts the words of two short fixed lists. None of them is described as AI. Enable the optional model profile below for real inference.
 
 ## Try it with Docker
 
@@ -106,7 +107,7 @@ docker run -d --name worker --network bridge-private -e BRIDGE_TOKEN -e BRIDGE_S
 docker volume create bridge-models
 docker run --rm -v bridge-models:/cache ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx:0.6.2 fetch
 docker run -d --name worker --network bridge-private -e BRIDGE_TOKEN -v bridge-models:/cache:ro \
-  --read-only --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 128 --memory 1536m \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 128 --memory 2048m \
   --tmpfs /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532 \
   ghcr.io/cristiangirlea/php-python-ai-bridge-worker-onnx:0.6.2
 ```
@@ -240,6 +241,6 @@ See [the integration guide](docs/integration.md), [test evidence and limits](doc
 
 ## License
 
-Code: [MIT](LICENSE). The optional [TinyBERT reranker](https://huggingface.co/cross-encoder/ms-marco-TinyBERT-L2-v2) and [MiniLM embedding model](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) are Apache-2.0 at their pinned revisions; the cased and uncased BERT NER models, [dslim/bert-base-NER](https://huggingface.co/dslim/bert-base-NER) and [dslim/bert-base-NER-uncased](https://huggingface.co/dslim/bert-base-NER-uncased), are MIT and are fetched as the int8 ONNX conversions published by Xenova ([cased](https://huggingface.co/Xenova/bert-base-NER), [uncased](https://huggingface.co/Xenova/bert-base-NER-uncased)), pinned by revision and hash. Model weights and dependency wheels are downloaded separately and retain their own licenses.
+Code: [MIT](LICENSE). The optional [TinyBERT reranker](https://huggingface.co/cross-encoder/ms-marco-TinyBERT-L2-v2) and [MiniLM embedding model](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) are Apache-2.0 at their pinned revisions; the cased and uncased BERT NER models, [dslim/bert-base-NER](https://huggingface.co/dslim/bert-base-NER) and [dslim/bert-base-NER-uncased](https://huggingface.co/dslim/bert-base-NER-uncased), are MIT and are fetched as the int8 ONNX conversions published by Xenova ([cased](https://huggingface.co/Xenova/bert-base-NER), [uncased](https://huggingface.co/Xenova/bert-base-NER-uncased)), pinned by revision and hash. The sentiment model, [cardiffnlp/twitter-roberta-base-sentiment-latest](https://huggingface.co/cardiffnlp/twitter-roberta-base-sentiment-latest), is CC BY 4.0 on its authors' card and was fine-tuned on the TweetEval sentiment subset (CC BY 3.0, with the terms of the platform its texts came from); it is fetched as the int8 ONNX conversion published as [Xenova/twitter-roberta-base-sentiment-latest](https://huggingface.co/Xenova/twitter-roberta-base-sentiment-latest), pinned by revision and hash. That file is a third party's conversion and its own card states no licence: the weights are the original authors', the conversion is not, so check both before you redistribute it. Model weights and dependency wheels are downloaded separately and retain their own licenses.
 
 The selectable [MiniLM reranker](https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2) is Apache-2.0 and the selectable [BGE reranker](https://huggingface.co/Xenova/bge-reranker-base) is MIT at their pinned revisions. These are Xenova int8 cross-encoder conversions. The MiniLM reranker scores query/passage pairs; the separate `sentence-transformers/all-MiniLM-L6-v2` embedding model produces vectors and is unchanged by `BRIDGE_RERANK_MODEL`. See [reranker selection and measurements](docs/testing.md#reranker-comparison-on-squad-v11).
