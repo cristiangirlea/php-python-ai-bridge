@@ -6,9 +6,18 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- `redact` takes up to 32 texts in one job: `{"texts": [...]}` instead of `text`, under the limits `embed` uses (8192 characters each, 200000 in all), returns `{"model", "results": [{"text", "spans"}]}` with one entry per text in input order. In PHP, `Client::submitRedactBatch()` submits it and `RedactBatchResult::fromJob()` reads it as a list of `RedactResult`. Requests with `text` and their results are unchanged. The FrankenPHP example's `/redact` accepts `texts` too.
+- A new task error, `result_too_large`: a redact job whose encoded result would not fit the 262144 bytes a client reads now ends `failed` with this code instead of returning a response no client accepts. Send fewer texts per job; text outside ASCII is escaped in the response and reaches the limit sooner.
+
 ### Changed
 
 - The static analysis moves to ruff 0.17.6 (in `requirements-dev.txt` and its lock) and PHPStan 2.3.7. The CodeQL actions move to 4.39.4 and the Scorecard action to 2.6.0, each pinned to its release commit.
+
+### Security
+
+- The model lock moves `filelock` to 4.3.0, which fixes the advisories published for 4.2.4. It is installed with the model wheels in the ONNX worker image; the worker's own code does not use it.
 
 ## [0.6.2] - 2026-11-25
 
