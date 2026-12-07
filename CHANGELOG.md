@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
 ### Added
 
 - `redact` takes up to 32 texts in one job: `{"texts": [...]}` instead of `text`, under the limits `embed` uses (8192 characters each, 200000 in all), returns `{"model", "results": [{"text", "spans"}]}` with one entry per text in input order. In PHP, `Client::submitRedactBatch()` submits it and `RedactBatchResult::fromJob()` reads it as a list of `RedactResult`. Requests with `text` and their results are unchanged. The FrankenPHP example's `/redact` accepts `texts` too.
@@ -170,7 +172,8 @@ First release: a typed PHP client for bounded Python AI tasks (rerank, embed, re
 - Trusted services only: one bearer token authorizes every job, so the application must authenticate users and own the mapping from job IDs to their owners.
 - Private HTTP transport: deploy behind an authenticated TLS boundary; the example routes have no end-user authentication and publish no ports.
 
-[Unreleased]: https://github.com/cristiangirlea/php-python-ai-bridge/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/cristiangirlea/php-python-ai-bridge/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/cristiangirlea/php-python-ai-bridge/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/cristiangirlea/php-python-ai-bridge/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/cristiangirlea/php-python-ai-bridge/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/cristiangirlea/php-python-ai-bridge/compare/v0.5.0...v0.6.0
