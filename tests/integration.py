@@ -234,7 +234,7 @@ def main():
     assert len(done["result"]["rankings"]) == 3
     assert done["progress"] == {"completed": 512, "total": 512}, done["progress"]
     for body in [{"query": "x", "documents": ["x"] * 513}, {"query": "x", "documents": ["x", "y"], "top_k": 3},
-                 {"query": "x", "documents": ["y" * 8000] * 25}]:
+                 {"query": "x", "documents": ["y" * 8000] * 25}, {"query": "x", "documents": {"0": "x", "1": "y"}}]:
         try:
             request("/rerank", body)
         except HTTPError as error:
@@ -249,7 +249,7 @@ def main():
     vectors = done["result"]["vectors"]
     assert len(vectors) == 3 and len(vectors[0]) == done["result"]["dimensions"] == 384
     assert vectors[0] == vectors[1] != vectors[2]
-    for body in [{"texts": []}, {"texts": ["x"] * 33}, {"documents": ["x"]}]:
+    for body in [{"texts": []}, {"texts": ["x"] * 33}, {"documents": ["x"]}, {"texts": {"0": "x", "1": "y"}}]:
         try:
             request("/embed", body)
         except HTTPError as error:
@@ -275,7 +275,8 @@ def main():
     for body in [{"text": ""}, {"text": "x", "entities": ["MISC"]}, {"text": "x", "min_score": 2},
                  {"text": "x", "min_score": None}, {"text": "x", "entities": None}, {"text": "x", "entities": [["PER"]]},
                  {"text": "x", "texts": ["x"]}, {"texts": []}, {"texts": "x"}, {"texts": ["x"] * 33}, {"texts": ["x", " "]},
-                 {"texts": None}, {"texts": {"0": "x"}}, {"text": None, "texts": ["x"]}, {"texts": ["x"], "entities": None}, {}]:
+                 {"texts": None}, {"texts": {"0": "x"}}, {"text": None, "texts": ["x"]}, {"texts": ["x"], "entities": None},
+                 {"text": "x", "entities": {"0": "PER"}}, {}]:
         try:
             request("/redact", body)
         except HTTPError as error:
