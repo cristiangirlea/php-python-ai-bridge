@@ -22,8 +22,14 @@ final readonly class RedactResult
         ) {
             throw new BridgeException('Invalid redaction response', 'invalid_response');
         }
-        $length = Client::codePoints($original);
+        // Byte offset of every code point, counted as Client::codePoints() counts them, plus the end.
+        preg_match_all('/[^\x80-\xBF]/', $original, $starts, PREG_OFFSET_CAPTURE);
+        $offsets = [...array_column($starts[0], 1), strlen($original)];
+        $length = count($offsets) - 1;
+        // Continuation bytes before the first lead byte belong to code point 0, so none are left out.
+        $offsets[0] = 0;
         $cursor = 0;
+        $masked = '';
         foreach ($result['spans'] as $span) {
             if (!is_array($span)) {
                 throw new BridgeException('Invalid redaction span', 'invalid_response');
@@ -39,7 +45,12 @@ final readonly class RedactResult
             ) {
                 throw new BridgeException('Invalid redaction span', 'invalid_response');
             }
+            $masked .= substr($original, $offsets[$cursor], $offsets[$start] - $offsets[$cursor]) . '[' . $span['label'] . ']';
             $cursor = $end;
+        }
+        // The text must be the original with each span replaced by [LABEL], so nothing a span covers comes back.
+        if ($result['text'] !== $masked . substr($original, $offsets[$cursor])) {
+            throw new BridgeException('Redacted text does not match its spans', 'invalid_response');
         }
         /** @var list<array{start: int, end: int, label: string, source: string, score: int|float}> $spans checked above */
         $spans = $result['spans'];

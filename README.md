@@ -168,7 +168,7 @@ $result = RerankResult::fromJob($completed, count($documents));
 echo $documents[$result->rankings[0]['index']];
 ```
 
-`submitEmbed($texts)` works the same way and `EmbedResult::fromJob($job, count($texts))` yields one unit-length vector per text; the service stores nothing, so persist vectors in an index your application owns. `submitRedact($text)` returns a job whose `RedactResult::fromJob($job, $text)` holds the masked text and the spans found, each tagged with the rule or model that found it; `submitRedactBatch($texts)` takes up to 32 texts in one job and `RedactBatchResult::fromJob($job, $texts)` holds one such result per text, in order. `wait()` returns terminal jobs, including failures; `RerankResult::fromJob()` refuses anything except a successful rerank result. Use `cancel($id)` explicitly to stop remote work. A local wait timeout does **not** cancel the job.
+`submitEmbed($texts)` works the same way and `EmbedResult::fromJob($job, count($texts))` yields one unit-length vector per text; the service stores nothing, so persist vectors in an index your application owns. `submitRedact($text)` returns a job whose `RedactResult::fromJob($job, $text)` holds the masked text and the spans found, each tagged with the rule or model that found it, and refuses as `invalid_response` a text that is not `$text` with each span replaced by `[LABEL]`; `submitRedactBatch($texts)` takes up to 32 texts in one job and `RedactBatchResult::fromJob($job, $texts)` holds one such result per text, in order. `wait()` returns terminal jobs, including failures; `RerankResult::fromJob()` refuses anything except a successful rerank result. Use `cancel($id)` explicitly to stop remote work. A local wait timeout does **not** cancel the job.
 
 ## Support
 
