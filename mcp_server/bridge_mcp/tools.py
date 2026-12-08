@@ -253,12 +253,14 @@ def _vectors(result: dict[str, Any], count: int) -> list[list[float]]:
 
 
 def _spans(result: dict[str, Any], text: str) -> list[Span]:
-    # The same rules as RedactResult: spans sorted, disjoint and inside the original text.
+    # The same rules as RedactResult: spans sorted, disjoint and inside the original text, and the text is the
+    # original with each span replaced by [LABEL], so nothing a span covers comes back.
     spans = result.get("spans")
     if (not _name(result.get("model")) or not isinstance(result.get("text"), str) or not result["text"]
             or not isinstance(spans, list)):
         raise ToolError("The worker returned an invalid redaction.")
     cursor = 0
+    pieces = []
     for span in spans:
         if (not isinstance(span, dict) or type(span.get("start")) is not int or type(span.get("end")) is not int
                 or span["start"] < cursor or span["start"] >= span["end"] or span["end"] > len(text)
@@ -266,7 +268,10 @@ def _spans(result: dict[str, Any], text: str) -> list[Span]:
                 or not isinstance(span.get("source"), str) or not span["source"]
                 or not _number(span.get("score")) or not 0 <= span["score"] <= 1):
             raise ToolError("The worker returned an invalid redaction.")
+        pieces += [text[cursor:span["start"]], "[" + span["label"] + "]"]
         cursor = span["end"]
+    if result["text"] != "".join(pieces) + text[cursor:]:
+        raise ToolError("The worker returned an invalid redaction.")
     return cast(list[Span], spans)
 
 

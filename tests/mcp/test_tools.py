@@ -218,6 +218,12 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["spans"][0]["source"], "rule:email")
         self.assertEqual(body["model"], "rules-only-not-a-model")
         self.assertTrue((await self.call("bridge_redact", {"text": " "})).is_error)
+        # The tool checks the worker's masked text against its spans; on non-ASCII text the two must agree.
+        # A decomposed accent, a CRLF and a zero-width space are code points of their own on both sides too.
+        text = "Café\r\n​\U0001F600 mail x@y.io, card 4111 1111 1111 1111"
+        result = await self.call("bridge_redact", {"text": text})
+        self.assertFalse(result.is_error, result.content)
+        self.assertEqual(result.structured_content["text"], "Café\r\n​\U0001F600 mail [EMAIL], card [CARD]")
 
     async def test_progress_is_forwarded_when_the_host_listens(self):
         seen = []
@@ -336,6 +342,26 @@ class ResultValidationTests(unittest.TestCase):
                 _spans({"model": "m", "text": "masked", "spans": spans}, text)
         with self.assertRaises(ToolError):
             _spans({"model": "m", "text": "", "spans": []}, text)
+
+    def test_the_text_must_be_the_original_with_each_span_masked(self):
+        text = "café: x@y.io"
+        span = {"start": 6, "end": 12, "label": "EMAIL", "source": "rule:email", "score": 1.0}
+        for masked in ["café: x@y.io", "café: [PHONE]", "café: [EMAIL] ", "cafe: [EMAIL]", "café: [EMAIL"]:
+            with self.subTest(masked=masked), self.assertRaises(ToolError) as caught:
+                _spans({"model": "m", "text": masked, "spans": [span]}, text)
+            # The refusal is a fixed message: the unmasked text never reaches the agent through it.
+            self.assertEqual(str(caught.exception), "The worker returned an invalid redaction.")
+        with self.assertRaises(ToolError):
+            _spans({"model": "m", "text": text + ".", "spans": []}, text)
+        self.assertEqual(_spans({"model": "m", "text": text, "spans": []}, text), [])
+        # A span at offset 0, adjacent spans, and non-ASCII text between and after them, counted in code points.
+        original = "x@y.io1.2.3.4 \U0001F600 1.2.3.4 é"
+        spans = [{**span, "start": 0, "end": 6}, {**span, "start": 6, "end": 13, "label": "IPV4"},
+                 {**span, "start": 16, "end": 23, "label": "IPV4"}]
+        masked = "[EMAIL][IPV4] \U0001F600 [IPV4] é"
+        self.assertEqual(_spans({"model": "m", "text": masked, "spans": spans}, original), spans)
+        with self.assertRaises(ToolError):
+            _spans({"model": "m", "text": masked, "spans": spans}, original.replace("é", "e"))
 
 
 class SnippetTests(unittest.TestCase):
