@@ -356,9 +356,40 @@ foreach ([['text' => ''], ['text' => 1], ['model' => ''], ['spans' => 'x'], ['sp
     $data['result'] = array_replace($data['result'], $bad);
     rejects(fn () => RedactResult::fromJob(Job::fromArray($data), $original), BridgeException::class);
 }
+// The text must be the original with each span replaced by [LABEL], counted in code points.
+foreach (['café: x@y.io', 'café: [PHONE]', 'café: [EMAIL] ', 'cafe: [EMAIL]', '[EMAIL]: [EMAIL]', 'café: [EMAIL'] as $bad) {
+    $data = $redacted;
+    $data['result']['text'] = $bad;
+    check(failure(fn () => RedactResult::fromJob(Job::fromArray($data), $original))->errorCode === 'invalid_response', 'masked text must match the spans');
+}
+$astral = $redacted;
+$astral['result']['text'] = "\u{1F600}\u{e9} [EMAIL] and [IPV4]";
+$astral['result']['spans'] = [['start' => 3, 'end' => 9] + $span, ['start' => 14, 'end' => 21, 'label' => 'IPV4'] + $span];
+check(RedactResult::fromJob(Job::fromArray($astral), "\u{1F600}\u{e9} x@y.io and 1.2.3.4")->text === "\u{1F600}\u{e9} [EMAIL] and [IPV4]", 'masked text rebuilt by code points');
+check(failure(fn () => RedactResult::fromJob(Job::fromArray($astral), "\u{1F600}\u{e9} x@y.io anD 1.2.3.4"))->errorCode === 'invalid_response', 'masked text must come from this original');
+// A span at offset 0, adjacent spans, and non-ASCII text between and after them.
+$astral['result']['text'] = "[EMAIL][IPV4] \u{1F600} [IPV4] \u{e9}";
+$astral['result']['spans'] = [['start' => 0, 'end' => 6] + $span, ['start' => 6, 'end' => 13, 'label' => 'IPV4'] + $span,
+    ['start' => 16, 'end' => 23, 'label' => 'IPV4'] + $span];
+check(RedactResult::fromJob(Job::fromArray($astral), "x@y.io1.2.3.4 \u{1F600} 1.2.3.4 \u{e9}")->text === $astral['result']['text'], 'spans at the start, adjacent and around non-ASCII text');
+// An original that is not valid UTF-8 is rebuilt byte for byte, stray continuation bytes included.
+$stray = $redacted;
+$stray['result']['spans'] = [];
+foreach (["\x80ab", "a\x80b", "\x80\x81"] as $bytes) {
+    $stray['result']['text'] = $bytes;
+    check(RedactResult::fromJob(Job::fromArray($stray), $bytes)->text === $bytes, 'stray continuation bytes round-trip');
+}
+$stray['result']['text'] = 'ab';
+check(failure(fn () => RedactResult::fromJob(Job::fromArray($stray), "\x80ab"))->errorCode === 'invalid_response', 'a leading continuation byte is not dropped');
+$stray['result']['text'] = '[EMAIL]';
+$stray['result']['spans'] = [['start' => 0, 'end' => 6] + $span];
+check(RedactResult::fromJob(Job::fromArray($stray), "\x80x@y.io")->text === '[EMAIL]', 'a span from offset 0 covers a leading continuation byte');
 $redacted['result']['spans'] = [];
 $redacted['result']['text'] = $original;
 check(RedactResult::fromJob(Job::fromArray($redacted), $original)->spans === [], 'clean redact result');
+$redacted['result']['text'] = 'café: x@y.io.';
+check(failure(fn () => RedactResult::fromJob(Job::fromArray($redacted), $original))->errorCode === 'invalid_response', 'a clean result returns the original text');
+$redacted['result']['text'] = $original;
 
 // A typed batch result holds one redaction per original, in order, each checked against its own text.
 $originals = [$original, 'clean', 'x@y.io'];
@@ -383,11 +414,17 @@ foreach ([['results' => 'x'], ['results' => ['a' => $entries[0], 'b' => $entries
           ['results' => [$entries[0], 'clean', $entries[2]]], ['results' => [$entries[0], $entries[1]]],
           ['results' => [$entries[0], $entries[1], ['text' => '[EMAIL]', 'spans' => [['start' => 0, 'end' => 7] + $span]]]],
           ['results' => [$entries[0], $entries[1], ['spans' => []]]], ['results' => [$entries[0], ['text' => 'clean'], $entries[2]]],
+          ['results' => [$entries[0], $entries[1], ['text' => 'x@y.io', 'spans' => [['start' => 0, 'end' => 6] + $span]]]],
           ['results' => [$entries[1], $entries[0], $entries[2]]], ['model' => ''], ['results' => array_fill(0, 33, $entries[1])]] as $bad) {
     $data = $batch;
     $data['result'] = array_replace($data['result'], $bad);
     check(failure(fn () => RedactBatchResult::fromJob(Job::fromArray($data), $originals))->errorCode === 'invalid_response', 'invalid redact batch result');
 }
+// Originals of equal length in another order fit every span, but not the texts.
+$pair = $batch;
+$pair['result']['results'] = [['text' => 'one', 'spans' => []], ['text' => 'two', 'spans' => []]];
+check(count(RedactBatchResult::fromJob(Job::fromArray($pair), ['one', 'two'])->results) === 2, 'a batch of clean texts');
+check(failure(fn () => RedactBatchResult::fromJob(Job::fromArray($pair), ['two', 'one']))->errorCode === 'invalid_response', 'batch originals in another order');
 // Neither shape passes for the other.
 check(failure(fn () => RedactBatchResult::fromJob(Job::fromArray($redacted), [$original]))->errorCode === 'invalid_response', 'a single-text result is not a batch');
 check(failure(fn () => RedactResult::fromJob(Job::fromArray($one), 'x@y.io'))->errorCode === 'invalid_response', 'a batch result is not a single text');

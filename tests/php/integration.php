@@ -103,6 +103,10 @@ $text = 'Mail me at a@b.co or on +44 20 7946 0958 today';
 $job = $real->submitRedact($text);
 $redaction = RedactResult::fromJob($real->wait($job->id), $text);
 check($redaction->text === 'Mail me at [EMAIL] or on [PHONE] today' && count($redaction->spans) === 2, 'redaction round trip through the PHP client');
+// The client rebuilds the masked text by code points; the worker's own masking must agree with it.
+$text = "Caf\u{e9} \u{1F600} mail x@y.io, card 4111 1111 1111 1111";
+$job = $real->submitRedact($text);
+check(RedactResult::fromJob($real->wait($job->id), $text)->text === "Caf\u{e9} \u{1F600} mail [EMAIL], card [CARD]", 'non-ASCII redaction checked against its spans');
 $texts = ['Mail me at a@b.co', 'Nothing to hide here', 'Call +44 20 7946 0958 or write to c@d.org'];
 $job = $real->submitRedactBatch($texts);
 $batch = RedactBatchResult::fromJob($real->wait($job->id), $texts);
