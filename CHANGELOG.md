@@ -19,6 +19,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Security
 
 - The model fetcher (`scripts/fetch_model.py`, and `fetch` in the ONNX image) no longer writes through a symbolic link in the model volume: it refuses a model directory, or a `/cache/models`, that leads elsewhere, and creates each temporary file and the manifest new instead of following a link already at that name. Before, such a link made the fetch write model bytes or the manifest to wherever it pointed, with the fetcher's permissions. Files and manifests from a normal fetch are unchanged.
+- The PHP client's `RedactResult::fromJob()`, and so `RedactBatchResult::fromJob()`, refuses as `invalid_response` a redaction whose `text` is not the original with each span replaced by `[LABEL]`. Before, a faulty peer could return the original unmasked beside valid spans, and the caller would pass on text it took to be masked. A batch read with its originals in another order is now refused too, whenever their texts differ. The worker's own results are unchanged and still accepted.
 
 ## [0.7.0] - 2026-12-07
 
