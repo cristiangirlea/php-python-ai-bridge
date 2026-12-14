@@ -2,6 +2,12 @@
 
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/cristiangirlea/php-python-ai-bridge/badge)](https://scorecard.dev/viewer/?uri=github.com/cristiangirlea/php-python-ai-bridge)
 
+**Problem.** A PHP app that needs embeddings, reranking, or redaction would otherwise need a separate model integration or a hosted API.
+
+**Who it’s for.** PHP teams that want local processing, including Laravel and Symfony apps.
+
+**When to use it.** Keep the app in PHP and use a typed client with a local Python worker. Raw input can stay on your machine, though redaction is only a pre-filter.
+
 Scrub personal data from text before it reaches a hosted LLM, rerank the results of the search you already have, embed text for an index you own, and label the sentiment of short texts: from PHP, on your own CPU, with no hosted AI account. A typed PHP client, with a Laravel service provider and a Symfony bundle, sends each job to a small Python worker in a locked-down container. Its ONNX image runs pinned models; the plain image runs the redaction rules and test backends only.
 
 ## Release status
