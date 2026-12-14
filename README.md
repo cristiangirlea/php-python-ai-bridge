@@ -4,6 +4,13 @@
 
 Scrub personal data from text before it reaches a hosted LLM, rerank the results of the search you already have, embed text for an index you own, and label the sentiment of short texts: from PHP, on your own CPU, with no hosted AI account. A typed PHP client, with a Laravel service provider and a Symfony bundle, sends each job to a small Python worker in a locked-down container. Its ONNX image runs pinned models; the plain image runs the redaction rules and test backends only.
 
+## Release status
+
+[v0.7.0](https://github.com/cristiangirlea/php-python-ai-bridge/releases/tag/v0.7.0)
+is the published release. The [changelog](CHANGELOG.md) distinguishes it from work on main.
+For the published container, see [Run the published image](#run-the-published-image).
+Redaction is a pre-filter, not a guarantee that text is safe to send to a hosted model.
+
 ## Two things people use it for
 
 **Scrub text before it leaves your systems.** A support ticket or a document is redacted locally,
@@ -168,7 +175,7 @@ $result = RerankResult::fromJob($completed, count($documents));
 echo $documents[$result->rankings[0]['index']];
 ```
 
-`submitEmbed($texts)` works the same way and `EmbedResult::fromJob($job, count($texts))` yields one unit-length vector per text; the service stores nothing, so persist vectors in an index your application owns. `submitRedact($text)` returns a job whose `RedactResult::fromJob($job, $text)` holds the masked text and the spans found, each tagged with the rule or model that found it, and refuses as `invalid_response` a text that is not `$text` with each span replaced by `[LABEL]`; `submitRedactBatch($texts)` takes up to 32 texts in one job and `RedactBatchResult::fromJob($job, $texts)` holds one such result per text, in order. `wait()` returns terminal jobs, including failures; `RerankResult::fromJob()` refuses anything except a successful rerank result. Use `cancel($id)` explicitly to stop remote work. A local wait timeout does **not** cancel the job.
+`submitEmbed($texts)` works the same way and `EmbedResult::fromJob($job, count($texts))` yields one unit-length vector per text; the service stores nothing, so persist vectors in an index your application owns. `submitRedact($text)` returns a job whose `RedactResult::fromJob($job, $text)` holds the masked text and the spans found, each tagged with the rule or model that found it; in the unreleased client on main, it also refuses as `invalid_response` a text that is not `$text` with each span replaced by `[LABEL]`; `submitRedactBatch($texts)` takes up to 32 texts in one job and `RedactBatchResult::fromJob($job, $texts)` holds one such result per text, in order. `wait()` returns terminal jobs, including failures; `RerankResult::fromJob()` refuses anything except a successful rerank result. Use `cancel($id)` explicitly to stop remote work. A local wait timeout does **not** cancel the job.
 
 ## Support
 
