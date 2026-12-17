@@ -81,8 +81,8 @@ without it, where the client must fail as `transport_error`. `down -v` removes t
 
 The `python-tests` step also runs both hooks' tests (`tests/python/test_repo_rules_hook.py` and
 `tests/python/test_push_guard_hook.py`, which runs `.claude/hooks/push-guard.test.sh`); the containers
-mount `/tmp` noexec, so the guard's killed-git case is skipped there, with its skip line printed in the
-`python-tests` output, and runs only on a host.
+mount `/tmp` noexec, so the guard's cases put their stand-ins for git and gh in `/stubs`, a small tmpfs of
+`python-tests` that can run them.
 
 `ha_check.sh` uses the disposable `bridge-instances` project: start `worker-a`, `worker-b` and `ha-proxy`,
 then `ha-check` roundtrip and prepare, hard-kill worker-a with SIGKILL, start it and run recover. PHP's

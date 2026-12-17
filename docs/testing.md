@@ -449,18 +449,18 @@ docker compose -p <name> -f docker/compose.yaml --profile model --profile test d
 
 ## Measured hook cost (informational)
 
-Measured 2026-10-20 locally on Windows 11 Pro 10.0.26200, CPU AMD Ryzen 9 9950X 16-Core Processor, Git Bash 5.2.37 (`x86_64-pc-msys`) with GNU sed 4.9. The pre-call push guard runs before every Bash and PowerShell call with a 20-second timeout in `.claude/settings.json`. Each figure is the wall time of `sh .claude/hooks/push-guard.sh` reading a Bash tool call's JSON on stdin, from the process start to its exit 0, so it includes starting the shell on Windows but not Claude Code's own spawn. Ten runs per input after the change; on `main` at `02bfc25`, ten for the first two and three for the 200 KB body. The bodies repeat one block of ordinary Markdown (headings, a list, a table, code spans, a link, quotes) to the stated size of the escaped JSON string.
+Measured 2026-12-17 locally on Windows 11 Pro 10.0.26200, CPU AMD Ryzen 9 9950X 16-Core Processor, in Git Bash, with other tests running beside it. The pre-call push guard runs before every Bash and PowerShell call with a 20-second timeout in `.claude/settings.json`. Each figure is the wall time of `sh .claude/hooks/push-guard.sh` reading a Bash tool call's JSON on stdin, from the process start to its exit, so it includes starting the shell on Windows but not Claude Code's own spawn. Ten runs per input. The bodies repeat one block of ordinary Markdown (headings, a list, a table, code spans, a link, quotes) to the stated size of the escaped JSON string.
 
-| Input | Hook | N | min s | median s | max s |
-| --- | --- | --- | --- | --- | --- |
-| `docker compose -f docker/compose.yaml run --rm --no-deps python-tests` | `main` | 10 | 0.05 | 0.06 | 0.08 |
-| `docker compose -f docker/compose.yaml run --rm --no-deps python-tests` | changed | 10 | 0.08 | 0.09 | 0.10 |
-| `gh pr create --title x --body-file - <<'EOF'`, a 20 KB body, `EOF` | `main` | 10 | 1.04 | 1.05 | 1.14 |
-| `gh pr create --title x --body-file - <<'EOF'`, a 20 KB body, `EOF` | changed | 10 | 0.34 | 0.38 | 0.40 |
-| `gh pr create --title x --body-file - <<'EOF'`, a 200 KB body, `EOF` | `main` | 3 | 75.57 | 75.75 | 75.98 |
-| `gh pr create --title x --body-file - <<'EOF'`, a 200 KB body, `EOF` | changed | 10 | 1.59 | 1.60 | 1.64 |
+| Input | Result | min s | median s | max s |
+| --- | --- | --- | --- | --- |
+| `docker compose -f docker/compose.yaml run --rm --no-deps python-tests` | allowed | 0.03 | 0.04 | 0.12 |
+| `git push -u origin feat` | allowed | 0.97 | 1.23 | 1.83 |
+| `gh pr create --title x --body-file - <<'EOF'`, a 20 KB body, `EOF` | allowed | 1.27 | 1.63 | 2.06 |
+| `gh pr create --title x --body-file - <<'EOF'`, a 50 KB body, `EOF` | allowed | 6.07 | 6.38 | 7.11 |
+| `gh pr create --title x --body-file - <<'EOF'`, a 65 KB body, `EOF` | refused as too long | 1.83 | 2.09 | 2.94 |
+| `gh pr create --title x --body-file - <<'EOF'`, a 200 KB body, `EOF` | refused as too long | 9.69 | 9.91 | 10.49 |
 
-The compose command has no word the hook guards, so it exits at its first check; alternating the two hooks 20 times on it gave medians of 0.085 and 0.089 s, the same within noise. On `main` the cost grew with the square of the body: Git Bash's C locale is UTF-8, where each bash pattern cut and each sed substitution walks the whole text, and the hook cut one character, one quote and one heredoc line at a time. A 200 KB body ran past the timeout almost four times over. The hook now uses a single-byte locale under MSYS and Cygwin, as C is on Linux, splits the JSON string at quotes once, reads a heredoc's body line by line with `read`, and takes single characters with cuts that stop at the first try. A long command outside a heredoc, such as a 200 KB double-quoted `--body`, is still walked a character at a time and was not measured here.
+The compose command has no word the hook guards, so it exits at its first check. A body costs more than its length suggests, since Git Bash's C locale is UTF-8 and each cut walks the whole text. Over 60,000 characters with backticks, braces or backslashes, or after 10 seconds, the hook refuses what names something it guards rather than run into the timeout: write the text to a file and pass that (`--body-file body.md`). The hook's earlier copy here used a single-byte locale under Git Bash, which was faster on long bodies but read nothing in a checkout whose path has characters outside ASCII.
 
 ## LLM evaluation (informational)
 

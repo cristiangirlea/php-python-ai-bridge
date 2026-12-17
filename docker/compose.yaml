@@ -251,6 +251,10 @@ services:
     <<: *python
     profiles: [test]
     network_mode: none
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,uid=65532,gid=65532
+      # The push guard's cases put stand-ins for git and gh on PATH; /tmp cannot run them.
+      - /stubs:rw,exec,nosuid,nodev,size=16m,uid=65532,gid=65532,mode=0700
     environment:
       <<: *python-env
       BRIDGE_FUZZ_SECONDS: ${BRIDGE_FUZZ_SECONDS:-30}
