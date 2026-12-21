@@ -8,18 +8,20 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
-- The CodeQL actions move to 4.39.5, pinned to its release commit.
+- The static analysis moves to ruff 0.17.7 (in `requirements-dev.txt` and its lock) and PHPStan 2.4.0. The CodeQL actions move to 4.39.7, pinned to its release commit.
 
 ### Fixed
 
 - A `redact` job whose `min_score` is an integer too large for a float (a few hundred digits) is now refused with 400 `invalid_request`, like any other out-of-range `min_score`, instead of 413 `body_too_large`.
 - The FrankenPHP example refuses a JSON object with numeric keys where a list belongs (`documents` on `/rerank`, `texts` on `/embed`, `entities` on `/redact`), as `/classify` and the `texts` of `/redact` already did; the worker refuses such input too, so the example no longer submits it as a list.
 - The framework test project locks Laravel 13.45.0 and the latest Symfony 8.1 patch of each component, past the Laravel numeric-validation advisory and the Symfony `http-kernel`, `mailer` and `routing` advisories fixed in 8.1.12.
+- The MCP server's `bridge_redact` and `bridge_search` answer a worker reply that lacks its `model`, or a redaction that lacks its `text`, with their fixed invalid-redaction or invalid-ranking error, as the other tools already did. Before, the agent saw only that the tool had failed.
 
 ### Security
 
 - The model fetcher (`scripts/fetch_model.py`, and `fetch` in the ONNX image) no longer writes through a symbolic link in the model volume: it refuses a model directory, or a `/cache/models`, that leads elsewhere, and creates each temporary file and the manifest new instead of following a link already at that name. Before, such a link made the fetch write model bytes or the manifest to wherever it pointed, with the fetcher's permissions. Files and manifests from a normal fetch are unchanged.
 - The PHP client's `RedactResult::fromJob()`, and so `RedactBatchResult::fromJob()`, refuses as `invalid_response` a redaction whose `text` is not the original with each span replaced by `[LABEL]`. Before, a faulty peer could return the original unmasked beside valid spans, and the caller would pass on text it took to be masked. A batch read with its originals in another order is now refused too, whenever their texts differ. The worker's own results are unchanged and still accepted.
+- The MCP server's `bridge_redact` refuses, with its fixed invalid-redaction error, a worker reply whose `text` is not the original with each span replaced by `[LABEL]`. Before, a faulty peer could return the original unmasked beside valid spans, and the agent would take it to be masked. The worker's own results are unchanged and still accepted.
 
 ## [0.7.0] - 2026-12-07
 
