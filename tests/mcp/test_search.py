@@ -143,6 +143,21 @@ class SearchToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("another-model", result.content[0].text)
         self.assertEqual(Other.calls, 1)
 
+    async def test_a_rerank_reply_without_a_model_or_rankings_is_refused_as_invalid(self):
+        real = self.bridge.run
+        whole = {"model": "worker-marker", "rankings": [{"index": 0, "score": 0.5}]}
+        for missing in ("model", "rankings"):
+            reply = {key: value for key, value in whole.items() if key != missing}
+
+            def run(task, *args, reply=reply):
+                return reply if task == "rerank" else real(task, *args)
+
+            with self.subTest(missing=missing), patch.object(self.bridge, "run", run):
+                result = await self.call({"query": "s0w1", "index_path": "small", "top_k": 1})
+                self.assertTrue(result.is_error)
+                self.assertIn("The worker returned an invalid ranking.", result.content[0].text)
+                self.assertNotIn("worker-marker", result.content[0].text)
+
     async def test_confines_index_paths_and_their_vectors_to_the_root(self):
         self.copy_index("escaping", vectors_file="../../x")
         linked = self.copy_index("linked")

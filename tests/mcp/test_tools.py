@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
@@ -224,6 +225,18 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         result = await self.call("bridge_redact", {"text": text})
         self.assertFalse(result.is_error, result.content)
         self.assertEqual(result.structured_content["text"], "Café\r\n​\U0001F600 mail [EMAIL], card [CARD]")
+
+    async def test_a_redaction_without_a_model_or_text_is_refused_as_invalid(self):
+        whole = {"model": "worker-marker", "text": "plain", "spans": []}
+        for missing in ("model", "text", "spans"):
+            reply = {key: value for key, value in whole.items() if key != missing}
+            with self.subTest(missing=missing), mock.patch.object(self.bridge, "run", return_value=reply):
+                result = await self.call("bridge_redact", {"text": "plain"})
+                self.assertTrue(result.is_error)
+                self.assertIn("The worker returned an invalid redaction.", result.content[0].text)
+                self.assertNotIn("worker-marker", result.content[0].text)
+        with mock.patch.object(self.bridge, "run", return_value=whole):
+            self.assertEqual((await self.call("bridge_redact", {"text": "plain"})).structured_content, whole)
 
     async def test_progress_is_forwarded_when_the_host_listens(self):
         seen = []
