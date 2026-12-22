@@ -538,7 +538,8 @@ def build_server(bridge: Bridge, backend: str, root: Path | None, timeout_ms: in
         if len(set(entities)) != len(entities):
             raise ToolError("entities must be distinct.")
         result = await run("redact", {"text": text, "entities": list(entities), "min_score": min_score}, ctx)
-        return {"model": result["model"], "text": result["text"], "spans": _spans(result, text)}
+        spans = _spans(result, text)
+        return {"model": result["model"], "text": result["text"], "spans": spans}
 
     @mcp.tool(
         name="bridge_search", title="Search an index of local files",
@@ -636,9 +637,9 @@ def build_server(bridge: Bridge, backend: str, root: Path | None, timeout_ms: in
             texts = [candidate["text"] for candidate in candidates]
             wanted_k = min(top_k, len(candidates))
             reranked = await run("rerank", {"query": query, "documents": texts, "top_k": wanted_k}, ctx, deadline)
+            rankings = _rankings(reranked, len(texts), wanted_k)
             rerank_model = reranked["model"]
-            ordered = [(candidates[item["index"]], item["score"])
-                       for item in _rankings(reranked, len(texts), wanted_k)]
+            ordered = [(candidates[item["index"]], item["score"]) for item in rankings]
         results: list[SearchHit] = []
         for candidate, score in ordered[:top_k]:
             results.append({"source": candidate["source"], "chunk": candidate["chunk"],
