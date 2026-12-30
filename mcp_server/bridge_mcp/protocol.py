@@ -2,10 +2,11 @@
 
 import http.client
 import json
+import math
 import re
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 MAX_BYTES = 262144
@@ -24,6 +25,14 @@ class BridgeError(Exception):
                  retry_after: int | None = None):
         super().__init__(message)
         self.code, self.status, self.job_id, self.retry_after = code, status, job_id, retry_after
+
+
+def finite_number(value: object) -> bool:
+    """Whether a value from a reply is a number a finite float can hold; a JSON integer may be too large for one."""
+    try:
+        return type(value) in (int, float) and math.isfinite(cast(float, value))
+    except OverflowError:
+        return False
 
 
 class Bridge:

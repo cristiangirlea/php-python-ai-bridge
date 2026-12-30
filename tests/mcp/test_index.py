@@ -711,6 +711,22 @@ class BuildTests(unittest.TestCase):
             index.build(Changing(), [self.data], self.out, chars=200, overlap=0)
         self.assertFalse(self.out.exists() and any(self.out.iterdir()), "a refused build leaves nothing behind")
 
+    def test_refuses_a_vector_with_an_integer_too_large_for_a_float_and_writes_nothing(self):
+        class Huge:
+            def __init__(self, value):
+                self.value = value
+
+            def health(self):
+                return {"backend": "lexical", "protocol": 1}
+
+            def run(self, task, payload, *args, **kwargs):
+                return {"model": "m", "dimensions": 2, "vectors": [[self.value, 0.5] for _ in payload["texts"]]}
+
+        for value in (10**400, 10**200):
+            with self.subTest(digits=len(str(value))), self.assertRaisesRegex(index.BuildError, "not a finite unit vector"):
+                index.build(Huge(value), [self.data], self.out, chars=200, overlap=0)
+            self.assertFalse(self.out.exists() and any(self.out.iterdir()), "a refused build leaves nothing behind")
+
     def cli(self, *arguments, token=TOKEN):
         environment = {**os.environ, "BRIDGE_URL": self.url, "BRIDGE_TOKEN": token}
         return subprocess.run([sys.executable, "-m", "bridge_mcp.index", "build", *arguments],
