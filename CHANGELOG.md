@@ -14,7 +14,7 @@ All notable changes to this project are documented in this file. The format foll
 
 - A `redact` job whose `min_score` is an integer too large for a float (a few hundred digits) is now refused with 400 `invalid_request`, like any other out-of-range `min_score`, instead of 413 `body_too_large`.
 - The FrankenPHP example refuses a JSON object with numeric keys where a list belongs (`documents` on `/rerank`, `texts` on `/embed`, `entities` on `/redact`), as `/classify` and the `texts` of `/redact` already did; the worker refuses such input too, so the example no longer submits it as a list.
-- The framework test project locks Laravel 13.45.0 and the latest Symfony 8.1 patch of each component, past the Laravel numeric-validation advisory and the Symfony `http-kernel`, `mailer` and `routing` advisories fixed in 8.1.12.
+- The framework test project locks Laravel 13.46.0, the latest Symfony 8.1 patch of each component, Guzzle 8.8.1, CommonMark 2.11.1, phpdotenv 5.8.1 and Carbon 3.15.2, past every advisory `composer audit` listed for it on 2026-12-22. Nothing in that project ships with the library or the images.
 - The MCP server's `bridge_redact` and `bridge_search` answer a worker reply that lacks its `model`, or a redaction that lacks its `text`, with their fixed invalid-redaction or invalid-ranking error, as the other tools already did. Before, the agent saw only that the tool had failed.
 
 ### Security
