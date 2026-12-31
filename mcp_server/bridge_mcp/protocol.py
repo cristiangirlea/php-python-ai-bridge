@@ -122,11 +122,12 @@ class Bridge:
         progress, error = body["progress"], body["error"]
         if (not isinstance(body["id"], str) or not JOB_ID.fullmatch(body["id"])
                 or not isinstance(body["task"], str) or not body["task"]
-                or body["status"] not in STATUSES
+                or not isinstance(body["status"], str) or body["status"] not in STATUSES
                 or type(body["timeout_ms"]) is not int or not 100 <= body["timeout_ms"] <= 300000
                 or (body["status"] == "succeeded") != isinstance(body["result"], dict)
                 or (body["status"] in ("failed", "timed_out")) != isinstance(error, dict)
-                or (error is not None and not (isinstance(error.get("code"), str) and isinstance(error.get("message"), str)))
+                or (error is not None and not (isinstance(error, dict) and isinstance(error.get("code"), str)
+                                               and ERROR_CODE.fullmatch(error["code"]) and isinstance(error.get("message"), str)))
                 or (progress is not None and not (isinstance(progress, dict)
                                                   and type(progress.get("completed")) is int and type(progress.get("total")) is int
                                                   and 0 <= progress["completed"] <= progress["total"] and progress["total"] >= 1))):
@@ -166,7 +167,7 @@ class Bridge:
         if is_json:
             try:
                 decoded = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):  # nesting too deep for the parser is not a ValueError
                 decoded = None
         if not 200 <= status < 300:
             # The status is the fact; only the worker's fixed error code is reflected from the body, never
