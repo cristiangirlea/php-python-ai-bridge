@@ -24,13 +24,15 @@ from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import public_data  # noqa: E402
-from benchmark import POLL_S, TERMINAL, call, cpu_model, wait_ready  # noqa: E402  (the same protocol helpers)
+from benchmark import POLL_S, call, cpu_model, wait_ready  # noqa: E402  (the same protocol helpers)
 
 REPO = Path(__file__).resolve().parents[1]
 SAMPLE = REPO / "tests" / "fixtures" / "ner-sample.json"
 LABELS = ("PER", "ORG", "LOC")
 # The worker counts finished jobs against its capacity for 300 s by default; wait that out rather than fail.
 CAPACITY_WAIT_S, CAPACITY_RETRIES = 10, 40
+# The worker ends a job at its timeout, counted from its submission; past this margin it never will.
+POLL_GRACE_S = 5
 THRESHOLDS = (0.85, 0.5)  # the task's default, and a lower one to show what it trades
 # WNUT-17's product and creative-work types have no counterpart among the task's labels.
 WNUT_LABELS = {"person": "PER", "corporation": "ORG", "group": "ORG", "location": "LOC"}
@@ -148,9 +150,15 @@ def finish(base: str, body: dict) -> dict:
             if attempt == CAPACITY_RETRIES:
                 raise SystemExit(f"the worker stayed at capacity for {CAPACITY_RETRIES * CAPACITY_WAIT_S} s") from None
             time.sleep(CAPACITY_WAIT_S)
-    while job["status"] not in TERMINAL:
+    limit = body["timeout_ms"] / 1000 + POLL_GRACE_S
+    expires = time.monotonic() + limit
+    while job["status"] in ("queued", "running"):
+        if time.monotonic() > expires:
+            raise SystemExit(f"{body['task']} was still {job['status']} {limit:g} s after its submission")
         time.sleep(POLL_S)
         job = call(base, "GET", "/v1/jobs/" + job["id"])
+    if job["status"] not in ("succeeded", "failed", "timed_out", "cancelled"):
+        raise SystemExit(f"the worker gave {body['task']} an unknown job state")
     if job["status"] != "succeeded":
         raise SystemExit(f"{body['task']} did not succeed: {job['status']} {job.get('error')}")
     return job["result"]
