@@ -377,6 +377,22 @@ class ResultValidationTests(unittest.TestCase):
             _spans({"model": "m", "text": masked, "spans": spans}, original.replace("é", "e"))
 
 
+    def test_an_integer_too_large_for_a_float_is_refused_with_the_fixed_message(self):
+        # JSON allows such integers; math.isfinite() and math.sqrt() raise OverflowError on them.
+        span = {"start": 0, "end": 1, "label": "PER", "source": "model", "score": 10**400}
+        cases = [("an invalid ranking", lambda: _rankings(
+                     {"model": "m", "rankings": [{"index": 0, "score": 10**400}]}, 1, 1)),
+                 ("an invalid redaction", lambda: _spans({"model": "m", "text": "[PER]", "spans": [span]}, "x"))]
+        for vector in [[10**400, 0], [-10**400, 0], [10**200, 0], [10**200, 0.5]]:
+            cases.append(("invalid embeddings", lambda vector=vector: _vectors(
+                {"model": "m", "dimensions": 2, "vectors": [vector]}, 1)))
+        for number, (named, check) in enumerate(cases):
+            with self.subTest(case=number, named=named):
+                with self.assertRaises(ToolError) as caught:
+                    check()
+                self.assertEqual(str(caught.exception), f"The worker returned {named}.")
+
+
 class SnippetTests(unittest.TestCase):
     def test_centres_on_the_longest_whole_query_word(self):
         text = "this chunk " + "filler " * 40 + "then the needle is here " + "tail " * 30

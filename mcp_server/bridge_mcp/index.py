@@ -30,7 +30,7 @@ from io import BufferedReader
 from pathlib import Path
 from typing import IO, Any
 
-from .protocol import Bridge, BridgeError
+from .protocol import Bridge, BridgeError, finite_number
 
 FORMAT = "bridge-index/1"
 SIDECAR = "index.json"
@@ -443,9 +443,10 @@ def _embed(bridge: Bridge, texts: list[str], timeout_s: float, identity: dict[st
             or not isinstance(vectors, list) or len(vectors) != len(texts)):
         raise BuildError("the worker returned an invalid embedding result")
     for vector in vectors:
+        # hypot, since the square of a large integer overflows a float.
         if (not isinstance(vector, list) or len(vector) != dimensions
-                or not all(type(value) in (int, float) and math.isfinite(value) for value in vector)
-                or abs(math.sqrt(math.sumprod(vector, vector)) - 1.0) > UNIT_TOLERANCE):
+                or not all(finite_number(value) for value in vector)
+                or abs(math.hypot(*vector) - 1.0) > UNIT_TOLERANCE):
             raise BuildError("the worker returned a vector that is not a finite unit vector")
     return vectors
 

@@ -21,7 +21,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from . import index as index_files
-from .protocol import Bridge, BridgeError
+from .protocol import Bridge, BridgeError, finite_number
 
 TOOL_NAMES = ("bridge_health", "bridge_rerank", "bridge_embed_similarity", "bridge_redact", "bridge_search")
 # Past this many documents the agent is paying output tokens to narrow text it already holds;
@@ -213,10 +213,6 @@ def _explain(error: BridgeError) -> str:
     return hints.get(error.code, f"The worker reported {error.code}; internal details are not exposed.")
 
 
-def _number(value: object) -> bool:
-    return type(value) in (int, float) and math.isfinite(cast(float, value))
-
-
 def _name(value: object) -> bool:
     return isinstance(value, str) and value != ""
 
@@ -230,7 +226,7 @@ def _rankings(result: dict[str, Any], count: int, top_k: int) -> list[dict[str, 
     previous: tuple[int, float] | None = None
     for item in rankings:
         if (not isinstance(item, dict) or type(item.get("index")) is not int or not 0 <= item["index"] < count
-                or item["index"] in seen or not _number(item.get("score"))
+                or item["index"] in seen or not finite_number(item.get("score"))
                 or (previous is not None and (item["score"] > previous[1]
                                               or (item["score"] == previous[1] and item["index"] < previous[0])))):
             raise ToolError("The worker returned an invalid ranking.")
@@ -246,8 +242,9 @@ def _vectors(result: dict[str, Any], count: int) -> list[list[float]]:
             or not isinstance(vectors, list) or len(vectors) != count):
         raise ToolError("The worker returned invalid embeddings.")
     for vector in vectors:
-        if (not isinstance(vector, list) or len(vector) != dimensions or not all(_number(value) for value in vector)
-                or abs(math.sqrt(sum(value * value for value in vector)) - 1.0) > 1e-3):
+        # hypot, since the square of a large integer overflows a float.
+        if (not isinstance(vector, list) or len(vector) != dimensions
+                or not all(finite_number(value) for value in vector) or abs(math.hypot(*vector) - 1.0) > 1e-3):
             raise ToolError("The worker returned invalid embeddings.")
     return cast(list[list[float]], vectors)
 
@@ -266,7 +263,7 @@ def _spans(result: dict[str, Any], text: str) -> list[Span]:
                 or span["start"] < cursor or span["start"] >= span["end"] or span["end"] > len(text)
                 or not isinstance(span.get("label"), str) or not span["label"]
                 or not isinstance(span.get("source"), str) or not span["source"]
-                or not _number(span.get("score")) or not 0 <= span["score"] <= 1):
+                or not finite_number(span.get("score")) or not 0 <= span["score"] <= 1):
             raise ToolError("The worker returned an invalid redaction.")
         pieces += [text[cursor:span["start"]], "[" + span["label"] + "]"]
         cursor = span["end"]
