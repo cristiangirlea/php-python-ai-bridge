@@ -8,7 +8,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
-- The static analysis moves to ruff 0.17.7 (in `requirements-dev.txt` and its lock) and PHPStan 2.4.0. The CodeQL actions move to 4.39.7, pinned to its release commit.
+- The MCP server moves to the MCP SDK 2.4.0 (`mcp` and `mcp-types`), which needs Python 3.11 or later. The text copy of a tool's structured result is now compact JSON instead of indented; the structured result is unchanged.
+- The static analysis moves to mypy 2.5.0 and ruff 0.17.8 (in `requirements-dev.txt` and its lock) and PHPStan 2.4.0. The CodeQL actions move to 4.39.7, pinned to its release commit.
 
 ### Fixed
 
@@ -16,6 +17,7 @@ All notable changes to this project are documented in this file. The format foll
 - The FrankenPHP example refuses a JSON object with numeric keys where a list belongs (`documents` on `/rerank`, `texts` on `/embed`, `entities` on `/redact`), as `/classify` and the `texts` of `/redact` already did; the worker refuses such input too, so the example no longer submits it as a list.
 - The framework test project locks Laravel 13.46.0, the latest Symfony 8.1 patch of each component, Guzzle 8.8.1, CommonMark 2.11.1, phpdotenv 5.8.1 and Carbon 3.15.2, past every advisory `composer audit` listed for it on 2026-12-22. Nothing in that project ships with the library or the images.
 - The MCP server's `bridge_redact` and `bridge_search` answer a worker reply that lacks its `model`, or a redaction that lacks its `text`, with their fixed invalid-redaction or invalid-ranking error, as the other tools already did. Before, the agent saw only that the tool had failed.
+- The MCP server's tools and its index builder refuse a worker reply that holds an integer too large for a float (a score or a vector value of a few hundred digits) with their fixed errors. Before, the agent saw only that the tool had failed, and the index builder ended in a traceback.
 
 ### Security
 
