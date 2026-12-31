@@ -10,6 +10,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
@@ -146,6 +147,78 @@ class ScoringTests(unittest.TestCase):
         full = HTTPError("http://worker/v1/jobs", 429, "Too Many Requests", {}, None)
         with mock.patch.object(measure, "call", side_effect=full), mock.patch.object(measure.time, "sleep"),                 self.assertRaises(SystemExit):
             measure.redact("http://worker", "x", 0.85)
+
+    def polled(self, *states, timeout_ms=1000, refusals=0):
+        """Runs a job whose replies carry these states, the last one repeating, in simulated time, after a full
+        worker refused it this many times: how it ended (its result, or the message the run stopped with), the
+        seconds it took and the number of polls."""
+        from urllib.error import HTTPError
+
+        now, polls = [0.0], []
+        full = [HTTPError("http://worker/v1/jobs", 429, "Too Many Requests", {}, None) for _ in range(refusals)]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        def call(_base, method, path, _body=None):
+            if method == "GET":
+                self.assertEqual(path, "/v1/jobs/" + "a" * 32)
+                polls.append(path)
+                self.assertLess(len(polls), 1000, "the wait never ends")
+            elif full:
+                raise full.pop()
+            status = states[min(len(polls), len(states) - 1)]
+            return {"id": "a" * 32, "status": status, "result": "done" if status == "succeeded" else None,
+                    "error": {"code": "task_failed", "message": "Task failed"} if status == "failed" else None}
+
+        clock = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+        with mock.patch.object(measure, "call", side_effect=call), mock.patch.object(measure, "time", clock):
+            try:
+                ended = measure.finish("http://worker", {"task": "redact", "timeout_ms": timeout_ms,
+                                                         "input": {"text": "secret text"}})
+            except SystemExit as stopped:
+                ended = str(stopped)
+        self.assertNotIn("secret text", ended)
+        return ended, now[0], len(polls)
+
+    def test_a_job_is_polled_until_it_succeeds(self):
+        self.assertEqual(self.polled("succeeded"), ("done", 0.0, 0))
+        ended, seconds, polls = self.polled("queued", "queued", "running", "running", "succeeded")
+        self.assertEqual((ended, polls), ("done", 4))
+        self.assertAlmostEqual(seconds, 4 * measure.POLL_S)
+
+    def test_a_job_that_ends_otherwise_stops_the_run_with_its_state(self):
+        for status in ("failed", "timed_out", "cancelled"):
+            with self.subTest(status=status):
+                ended, _, polls = self.polled("queued", "running", status)
+                self.assertTrue(ended.startswith(f"redact did not succeed: {status}"), ended)
+                self.assertEqual(polls, 2)
+        self.assertIn("task_failed", self.polled("failed")[0])
+
+    def test_an_unknown_state_stops_the_run_at_once(self):
+        for status in ("paused", "", None, 3, ["queued"], {"queued": 1}):
+            with self.subTest(status=status):
+                self.assertEqual(self.polled("queued", status)[::2], ("the worker gave redact an unknown job state", 1))
+                self.assertEqual(self.polled(status)[2], 0)
+
+    def test_a_job_that_never_ends_stops_the_run_past_its_own_timeout(self):
+        for states in (("queued",), ("queued", "running")):
+            for timeout_ms in (1000, 9000):
+                with self.subTest(states=states, timeout_ms=timeout_ms):
+                    limit = timeout_ms / 1000 + measure.POLL_GRACE_S
+                    ended, seconds, _ = self.polled(*states, timeout_ms=timeout_ms)
+                    self.assertEqual(ended, f"redact was still {states[-1]} {limit:g} s after its submission")
+                    self.assertAlmostEqual(seconds, limit, delta=2 * measure.POLL_S)
+
+    def test_waiting_for_a_full_worker_does_not_shorten_the_job_s_own_wait(self):
+        ended, seconds, polls = self.polled("queued", "running", "succeeded", refusals=3)
+        self.assertEqual((ended, polls), ("done", 2))
+        self.assertAlmostEqual(seconds, 3 * measure.CAPACITY_WAIT_S + 2 * measure.POLL_S)
+
+    def test_a_job_that_ends_just_after_its_timeout_is_still_read(self):
+        # The worker sets timed_out at the deadline, so the poll that sees it comes a moment later.
+        active = ["running"] * int(1.5 / measure.POLL_S)
+        self.assertTrue(self.polled(*active, "timed_out")[0].startswith("redact did not succeed: timed_out"))
 
     def test_rates_have_two_decimals_and_an_empty_denominator_is_not_a_number(self):
         self.assertEqual(measure.rate(1, 4), "0.25")
