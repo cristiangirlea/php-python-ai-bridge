@@ -8,8 +8,9 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
-- The MCP server moves to the MCP SDK 2.4.0 (`mcp` and `mcp-types`), which needs Python 3.11 or later. The text copy of a tool's structured result is now compact JSON instead of indented; the structured result is unchanged.
-- The static analysis moves to mypy 2.5.0 and ruff 0.17.8 (in `requirements-dev.txt` and its lock) and PHPStan 2.4.0. The CodeQL actions move to 4.39.7, pinned to its release commit.
+- The MCP server moves to the MCP SDK 2.4.1 (`mcp` and `mcp-types`), which needs Python 3.11 or later. The text copy of a tool's structured result is now compact JSON instead of indented; the structured result is unchanged.
+- The model wheels move to `numpy` 2.6.0 (Linux x86_64 and aarch64), in `requirements-model.txt` and its lock.
+- The static analysis moves to mypy 2.5.0 and ruff 0.17.8 (in `requirements-dev.txt` and its lock) and PHPStan 2.4.1. The CodeQL actions move to 4.39.7, pinned to its release commit.
 
 ### Fixed
 
