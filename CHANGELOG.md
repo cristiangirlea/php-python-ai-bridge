@@ -18,6 +18,7 @@ All notable changes to this project are documented in this file. The format foll
 - The framework test project locks Laravel 13.46.0, the latest Symfony 8.1 patch of each component, Guzzle 8.8.1, CommonMark 2.11.1, phpdotenv 5.8.1 and Carbon 3.15.2, past every advisory `composer audit` listed for it on 2026-12-22. Nothing in that project ships with the library or the images.
 - The MCP server's `bridge_redact` and `bridge_search` answer a worker reply that lacks its `model`, or a redaction that lacks its `text`, with their fixed invalid-redaction or invalid-ranking error, as the other tools already did. Before, the agent saw only that the tool had failed.
 - The MCP server's tools and its index builder refuse a worker reply that holds an integer too large for a float (a score or a vector value of a few hundred digits) with their fixed errors. Before, the agent saw only that the tool had failed, and the index builder ended in a traceback.
+- The MCP server's tools and its index builder refuse a job reply with a list or an object as its `status`, or, for a job that has not failed, with an `error` that is neither an object nor null, and a worker reply nested too deeply to parse, with their fixed errors. Before, the agent saw only that the tool had failed, and the index builder ended in a traceback. A failed job whose error code does not have the form of the worker's codes is refused too; before, any text was passed on as the code.
 
 ### Security
 
