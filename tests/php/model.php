@@ -126,7 +126,7 @@ $texts = ['I love this, it is wonderful!', 'The meeting starts at noon on Tuesda
 $job = $client->submitClassify($texts, 60000);
 $done = $client->wait($job->id, 60000);
 $classification = ClassifyResult::fromJob($done, count($texts));
-if ($classification->model !== 'Xenova/twitter-roberta-base-sentiment-latest:int8'
+if ($classification->model !== 'cristiangirlea/twitter-roberta-base-sentiment-latest-onnx-int8:int8'
     || array_column($classification->results, 'label') !== ['positive', 'neutral', 'negative']
     || array_filter($classification->results, static fn (array $entry): bool => $entry['score'] <= 0.5) !== []
     || $done->progress !== ['completed' => 3, 'total' => 3]

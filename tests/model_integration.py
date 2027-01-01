@@ -84,7 +84,7 @@ def main():
     assert status == 202
     done = finished(job["id"], 120)
     result = done["result"]
-    assert result["model"] == "Xenova/twitter-roberta-base-sentiment-latest:int8", result["model"]
+    assert result["model"] == "cristiangirlea/twitter-roberta-base-sentiment-latest-onnx-int8:int8", result["model"]
     assert [entry["label"] for entry in result["results"]] == [label for _, label in CLASSIFY_CASES], result["results"]
     assert all(0.5 < entry["score"] <= 1 for entry in result["results"]), result["results"]
     assert done["progress"] == {"completed": 3, "total": 3}, done["progress"]
