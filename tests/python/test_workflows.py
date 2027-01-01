@@ -733,6 +733,12 @@ jobs:  # the jobs
                 )
         self.assertEqual(text.count("package-ecosystem:"), 3)
 
+    def test_dependabot_skips_only_the_tokenizers_release_without_offsets(self):
+        text = (REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        pip = text.split("  - package-ecosystem: pip\n")[1].split("  - package-ecosystem:")[0]
+        self.assertIn('    ignore:\n      - dependency-name: tokenizers\n        versions: [">=1.0, <1.1"]\n', pip)
+        self.assertEqual((text.count("ignore:"), text.count("dependency-name:")), (1, 1))
+
     def test_packagist_install_job_and_triggers(self):
         text = (REPO / ".github" / "workflows" / "model-smoke.yml").read_text(encoding="utf-8")
         triggers = re.search(r"^on:\n(.*?)^\S", text, re.M | re.S)
