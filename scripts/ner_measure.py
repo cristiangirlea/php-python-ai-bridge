@@ -24,15 +24,13 @@ from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import public_data  # noqa: E402
-from benchmark import POLL_S, call, cpu_model, wait_ready  # noqa: E402  (the same protocol helpers)
+from benchmark import POLL_GRACE_S, POLL_S, call, cpu_model, wait_ready  # noqa: E402  (the same protocol helpers)
 
 REPO = Path(__file__).resolve().parents[1]
 SAMPLE = REPO / "tests" / "fixtures" / "ner-sample.json"
 LABELS = ("PER", "ORG", "LOC")
 # The worker counts finished jobs against its capacity for 300 s by default; wait that out rather than fail.
 CAPACITY_WAIT_S, CAPACITY_RETRIES = 10, 40
-# The worker ends a job at its timeout, counted from its submission; past this margin it never will.
-POLL_GRACE_S = 5
 THRESHOLDS = (0.85, 0.5)  # the task's default, and a lower one to show what it trades
 # WNUT-17's product and creative-work types have no counterpart among the task's labels.
 WNUT_LABELS = {"person": "PER", "corporation": "ORG", "group": "ORG", "location": "LOC"}

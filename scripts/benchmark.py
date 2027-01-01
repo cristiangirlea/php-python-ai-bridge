@@ -30,6 +30,9 @@ def targets() -> list:
 
 RUNS = int(os.environ.get("BENCH_RUNS", "5"))
 POLL_S = 0.05
+# The worker ends a job at its timeout, counted from its submission; past this margin it never will.
+POLL_GRACE_S = 5
+TIMEOUT_MS = 120000
 TERMINAL = {"succeeded", "failed", "timed_out", "cancelled"}
 
 WORDS = ("garden rain seed river stone market bridge window paper cloud harbour lantern valley "
@@ -94,11 +97,17 @@ def wait_ready(base: str) -> dict:
 
 def run_once(base: str, task: str, payload: dict) -> float:
     started = time.monotonic()
-    job = call(base, "POST", "/v1/jobs", {"task": task, "input": payload, "timeout_ms": 120000})
-    while job["status"] not in TERMINAL:
+    job = call(base, "POST", "/v1/jobs", {"task": task, "input": payload, "timeout_ms": TIMEOUT_MS})
+    limit = TIMEOUT_MS / 1000 + POLL_GRACE_S
+    expires = time.monotonic() + limit
+    while job["status"] in ("queued", "running"):
+        if time.monotonic() > expires:
+            raise SystemExit(f"{task} was still {job['status']} {limit:g} s after its submission")
         time.sleep(POLL_S)
         job = call(base, "GET", "/v1/jobs/" + job["id"])
     elapsed = time.monotonic() - started
+    if job["status"] not in ("succeeded", "failed", "timed_out", "cancelled"):
+        raise SystemExit(f"the worker gave {task} an unknown job state")
     progress = job.get("progress") or {}
     if job["status"] != "succeeded" or progress.get("completed") != progress.get("total"):
         raise SystemExit(f"{task} did not succeed cleanly: {job['status']} {job.get('error')} {progress}")
