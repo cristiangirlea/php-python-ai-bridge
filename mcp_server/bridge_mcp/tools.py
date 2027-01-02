@@ -81,9 +81,9 @@ BACKENDS = {
                    "lower case or all capitals; the uncased model reads it once more ignoring case, which finds most "
                    "lower-case names the cased model misses. On an invented sample they masked every entity in "
                    "news-style sentences and terse records and four in five in informal messages (docs/testing.md)."),
-        "classify": ("Xenova/twitter-roberta-base-sentiment-latest:int8", "cardiffnlp/twitter-roberta-base-sentiment-latest "
-                     "(the int8 ONNX conversion published as Xenova/twitter-roberta-base-sentiment-latest) through ONNX "
-                     "Runtime on one CPU thread; English, truncated at 512 tokens; positive, neutral or negative."),
+        "classify": ("cristiangirlea/twitter-roberta-base-sentiment-latest-onnx-int8:int8",
+                     "cardiffnlp/twitter-roberta-base-sentiment-latest (this project's int8 ONNX export of it) "
+                     "through ONNX Runtime on one CPU thread; English, truncated at 512 tokens; positive, neutral or negative."),
     },
 }
 

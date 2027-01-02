@@ -127,7 +127,7 @@ The original prototype was not entirely developed with TDD. Review corrections u
 - No install through the VCS repository recipe (an unreleased commit) has been exercised; the repository's own examples use a small local autoloader.
 - No throughput or tail-latency figure beyond one run per row on one host, with the client and the worker on the same machine and no PHP client or FrankenPHP in the path, under [Measured throughput and latency under load](#measured-throughput-and-latency-under-load-informational); no measured memory-per-job limit or CPU cost per inference. The other timing figures are the medians of sequential jobs below, warm after one cold first job. The peak of a child holding all five ONNX models during the worst-case rerank batch is measured once, on one machine, under [Measured model worker memory](#measured-model-worker-memory-informational); the model worker's 2048 MiB is a limit, which grows with `BRIDGE_CONCURRENCY` children each holding its own copies.
 - Ranking measurements cover ArguAna, SQuAD and [source retrieval for generated questions](#source-retrieval-for-generated-questions). They do not establish quality in another language. NER quality on real data is one public set, WNUT-17's English social media text, with four of its six types merged into three labels; no other domain or language, and no GPU benchmark. The invented-sample NER figures below come from 48 sentences by the same author as the development set used to tune the redact task.
-- No classification accuracy: nothing here measures how often the classify task's label is right, on any dataset, in any language or on text unlike the short English posts the model was fine-tuned on, and its score is not calibrated. The smoke tests check three plain sentences, one per label. The classify timings and the five-model memory figures were measured once, on one machine, on 2026-12-07 with the wheels `requirements-model.lock` pinned that day (onnxruntime 1.32.0).
+- No classification accuracy: nothing here measures how often the classify task's label is right, on any dataset, in any language or on text unlike the short English posts the model was fine-tuned on, and its score is not calibrated. The smoke tests check three plain sentences, one per label. The classify timings and the five-model memory figures were measured on one machine, last on 2027-01-02 with the wheels `requirements-model.lock` pinned that day (onnxruntime 1.32.0).
 - No repeated or semantic LLM evaluation. The one recorded run below is a single session per question per model on the demo worker, so it shows that the tools can be used, not a success rate or retrieval quality.
 - No real certificate and no mutual TLS: the TLS example signs with Caddy's local CA, runs on one Docker network rather than two hosts, and checks no client certificate.
 - No type checking of `scripts/` and `tests/`: mypy covers the worker and the MCP server only, and ruff all four.
@@ -198,32 +198,60 @@ docker compose -f docker/compose.yaml --profile model down
 | then five classify jobs of 32 short texts and five of 32 texts of 6000 characters | 1558 | 1389 |
 | then the worst-last benchmark again, N=20 | 1573 | 1390 |
 
-`memory.events` counted no `max`, `oom` or `oom_kill` event, swap stayed at zero, and `docker stats` read 1.53 GiB at the end, leaving 475 MiB, about 23 %, between the highest peak and 2048 MiB. Loading the classify model added 169 and 188 MiB to a process that already held the other four, in two runs of a child's warm-up in a process of its own (its resident set went from 470 to 639 MiB and from 445 to 632 MiB); a process that holds nothing else peaked at 280 MiB through the load in [the classify table](#measured-classify-throughput-and-memory-informational), against about 27 MiB in such a process before it imports the libraries. The four-model peak above, 1286 MiB, was measured when the lock pinned onnxruntime 1.22.1, and four models were not measured on today's wheels, so the 1390 MiB here does not differ from it by the classify model alone. The budget is now about 180 MiB for the container itself plus up to 1390 MiB per child: 2048 MiB was tested with `BRIDGE_CONCURRENCY=1` on this workload and with nothing higher; about 2.9 GiB before any margin is a planning estimate for two children, extrapolated from this one-child run and not measured, and a higher concurrency must raise the limit with it. Only these inputs were measured; the selectable MiniLM and BGE rerankers were not measured with five models.
+`memory.events` counted no `max`, `oom` or `oom_kill` event, swap stayed at zero, and `docker stats` read 1.53 GiB at the end, leaving 475 MiB, about 23 %, between the highest peak and 2048 MiB. Loading the classify model added 169 and 188 MiB to a process that already held the other four, in two runs of a child's warm-up in a process of its own (its resident set went from 470 to 639 MiB and from 445 to 632 MiB); a process that held nothing else peaked at 280 MiB through the load, against about 27 MiB in such a process before it imports the libraries. The four-model peak above, 1286 MiB, was measured when the lock pinned onnxruntime 1.22.1, and four models were not measured on today's wheels, so the 1390 MiB here does not differ from it by the classify model alone. The budget is now about 180 MiB for the container itself plus up to 1390 MiB per child: 2048 MiB was tested with `BRIDGE_CONCURRENCY=1` on this workload and with nothing higher; about 2.9 GiB before any margin is a planning estimate for two children, extrapolated from this one-child run and not measured, and a higher concurrency must raise the limit with it. Only these inputs were measured; the selectable MiniLM and BGE rerankers were not measured with five models.
+
+Those figures are from the third-party conversion of the classify model. The same steps were repeated on 2027-01-02 UTC with [this project's own export](#classify-model-export-informational) and numpy 2.6.0: the container's and the child's peaks were 787 and 610 MiB idle, 1536 and 1360 MiB after the first benchmark, 1574 and 1399 MiB after the classify jobs and 1590 and 1401 MiB at the end, again with no `max`, `oom` or `oom_kill` event. That leaves 458 MiB, about 22 %, under the limit, so the limit stands; the budget per child is now up to 1401 MiB.
 
 ## Measured classify throughput and memory (informational)
 
 `scripts/classify_measure.py` runs the worker's own classify path in process, not over HTTP, so that the session's thread count can be set: the worker itself gives every child one thread, and the four-thread rows only show what the model does with more. Each thread count runs in a fresh process that holds the classify model alone, so its peak resident set size (`ru_maxrss`) is its own and is not the worker's, which holds five models. The texts are generated in the script: 32 short texts of 12 words, and 32 texts of 6000 characters that each truncate to the model's 512 tokens, the most work one job can ask for. The script asserts that every run returns one known label and a score from 0 to 1 per text, with progress ending on the total, and the same answers every time; it asserts nothing about speed and measures no accuracy. Compose's `model-classify` service gives it four CPUs.
 
-Measured 2026-12-07 UTC, commit `dacc1cc with this change, uncommitted`, runner: local Windows 11 Pro, Docker Desktop, CPU: AMD Ryzen 9 9950X 16-Core Processor.
-onnxruntime 1.32.0, tokenizers 0.23.3, numpy 2.5.5; cgroup cpu.max `400000 100000`, memory.max `2147483648`.
-Model `Xenova/twitter-roberta-base-sentiment-latest:int8`, 1 text per forward pass, in a fresh process per thread count that holds this model only. N=5 runs per row after one run of the set; the peak is the process's resident set size up to the end of that row.
+Measured 2027-01-02 UTC, commit `22edcc2 with this change, uncommitted`, runner: local Windows 11 Pro, Docker Desktop, CPU: AMD Ryzen 9 9950X 16-Core Processor.
+onnxruntime 1.32.0, tokenizers 0.23.3, numpy 2.6.0; cgroup cpu.max `400000 100000`, memory.max `2147483648`.
+Model `cristiangirlea/twitter-roberta-base-sentiment-latest-onnx-int8:int8`, 1 text per forward pass, in a fresh process per thread count that holds this model only. N=5 runs per row after one run of the set; the peak is the process's resident set size up to the end of that row.
 
 | Threads | Case | N | min s | p50 s | max s | texts/s at p50 | peak RSS through load MiB | peak RSS MiB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 32 short texts of 12 words | 5 | 0.23 | 0.23 | 0.24 | 138.0 | 280 | 282 |
-| 1 | 32 long texts of 6000 characters, each truncated to 512 tokens | 5 | 5.69 | 5.85 | 6.04 | 5.5 | 280 | 315 |
-| 4 | 32 short texts of 12 words | 5 | 0.12 | 0.14 | 0.14 | 231.3 | 266 | 268 |
-| 4 | 32 long texts of 6000 characters, each truncated to 512 tokens | 5 | 1.85 | 2.00 | 2.11 | 16.0 | 266 | 302 |
+| 1 | 32 short texts of 12 words | 5 | 0.20 | 0.20 | 0.21 | 157.7 | 247 | 247 |
+| 1 | 32 long texts of 6000 characters, each truncated to 512 tokens | 5 | 5.22 | 5.30 | 5.45 | 6.0 | 247 | 262 |
+| 4 | 32 short texts of 12 words | 5 | 0.11 | 0.11 | 0.12 | 290.4 | 247 | 247 |
+| 4 | 32 long texts of 6000 characters, each truncated to 512 tokens | 5 | 1.64 | 1.70 | 1.77 | 18.8 | 247 | 261 |
 
-The host was running other containers, and the wheels are the ones `requirements-model.lock` pins, installed offline with their hashes checked. Through the worker's HTTP API, on one CPU with all five models loaded, five jobs of each set took 0.26-0.29 s and 5.51-5.79 s from `POST /v1/jobs` to the first `GET` showing a terminal state, polled every 0.05 s.
+The host was running other idle containers, and the wheels are the ones `requirements-model.lock` pins, installed offline with their hashes checked. Through the worker's HTTP API, on one CPU with all five models loaded, five jobs of each set took 0.26-0.28 s and 5.40-5.52 s from `POST /v1/jobs` to the first `GET` showing a terminal state, polled every 0.05 s.
 
-One text per forward pass (`CLASSIFY_BATCH_SIZE` in `tasks.py`) is deliberate. The model file is dynamically quantized, so each tensor is scaled by its own range and texts that share a pass shift each other's logits. In a probe on the same machine and wheels, eight texts were classified alone and then in one pass: `ok` was `neutral` at 0.4949 alone and `positive` at 0.4808 in company, and the score of another moved by 0.05. Alone, a text gets the same label and score in any job. It costs nothing here: on one thread 32 truncating texts took 5.3-5.5 s one at a time and 6.0-6.7 s in passes of eight, each in a process of its own, whose peak was 333 MiB one at a time against 788 MiB in passes of eight.
+One text per forward pass (`CLASSIFY_BATCH_SIZE` in `tasks.py`) is deliberate. The model file is dynamically quantized, so each tensor is scaled by its own range and texts that share a pass shift each other's logits. In a probe on the same machine and wheels, eight texts were classified alone and then in one pass: every label stayed, but the scores moved by up to 0.023, and `ok` was `neutral` at 0.4642 alone and at 0.4820 in company. With the earlier conversion, in another group of eight, `ok` turned from `neutral` to `positive`. Alone, a text gets the same label and score in any job. It costs nothing here: on one thread 32 truncating texts took 5.3-5.5 s one at a time and 5.7-6.1 s in passes of eight, each in a process of its own, whose peak was 278 MiB one at a time against 774 MiB in passes of eight.
 
 To reproduce after acquiring the models:
 
 ```sh
 docker compose -f docker/compose.yaml run --rm --no-deps -T model-classify
 ```
+
+## Classify model export (informational)
+
+The classify model is this project's own int8 ONNX export, published as [cristiangirlea/twitter-roberta-base-sentiment-latest-onnx-int8](https://huggingface.co/cristiangirlea/twitter-roberta-base-sentiment-latest-onnx-int8). `scripts/export_classify.py` makes it from the authors' PyTorch weights, pinned by revision and hash, with the tool versions `scripts/export-classify.lock` pins. Compose's `classify-exporter` runs it with network access, 4 CPUs and 8 GiB. It writes the three files to `.cache/export/classify` and prints their hashes, but only after the export reproduced the original model's logits, the int8 file labelled the smoke test's texts correctly and it kept at least 90 % of the original's labels. Three runs on one machine gave the same bytes; no other machine was tried.
+
+The comparison reads the 1287 sentences of the WNUT-17 test split and the smoke test's three texts, one text per pass. It shows how far the files agree with each other, not how often a label is right: WNUT-17 has no sentiment labels. The change is the largest difference in the probability of any one label. The earlier conversion is the third-party int8 file the worker used before.
+
+Measured 2027-01-02, runner: local Windows 11 Pro, Docker Desktop, CPU: AMD Ryzen 9 9950X 16-Core Processor. Before quantization the export's logits were at most 0.000002 from the original model's on the three texts.
+
+| Compared | Same label | Mean change | p95 change | Max change |
+| --- | --- | --- | --- | --- |
+| int8 export and its unquantized original | 1220 of 1290 (94.6 %) | 0.045 | 0.134 | 0.349 |
+| earlier conversion and the same original | 1216 of 1290 (94.3 %) | 0.045 | 0.141 | 0.319 |
+| int8 export and the earlier conversion | 1234 of 1290 (95.7 %) | 0.033 | 0.101 | 0.325 |
+
+How the graph is written decides the speed as much as the weights do. With GELU written out as its parts and the inner tensors' shapes recorded, as the exporter leaves them at opset 18, the same weights took 1.2 times as long: ONNX Runtime did not recognise GELU, and it fused each residual sum with its layer normalization into an operator that is slower on a CPU. The script therefore exports at opset 20 and drops those shapes. With both files loaded in one process and taking turns on each text, on one thread, the export then took 0.96 times as long as the earlier conversion on 20 texts of 512 tokens and 1.02 times on short ones.
+
+The linear layers' weights use 7 of their 8 bits. Full 8-bit weights can overflow in the sums of a CPU without VNNI instructions and would then answer differently there; this CPU has them, and none without was tried.
+
+To make the files again (on Linux, `.cache/export` must exist and be writable by container UID 65532):
+
+```sh
+docker compose -f docker/compose.yaml run --rm --no-deps classify-exporter
+```
+
+A changed file needs a new upload, and the new revision and hashes in `scripts/fetch_model.py`.
 
 ## Measured throughput and latency under load (informational)
 

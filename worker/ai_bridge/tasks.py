@@ -33,7 +33,7 @@ MODEL_NAMES = {
                 "redact": "rules-only-not-a-model", "classify": "word-list-demo-not-a-model"},
     "onnx": {"rerank": "cross-encoder/ms-marco-TinyBERT-L2-v2", "embed": "sentence-transformers/all-MiniLM-L6-v2",
              "redact": "Xenova/bert-base-NER:int8+Xenova/bert-base-NER-uncased:int8",
-             "classify": "Xenova/twitter-roberta-base-sentiment-latest:int8"},
+             "classify": "cristiangirlea/twitter-roberta-base-sentiment-latest-onnx-int8:int8"},
 }
 # MISC (nationalities, events, products) is deliberately not offered: it is the noisiest class and rarely personal data.
 REDACT_ENTITIES = ("PER", "ORG", "LOC")
@@ -43,7 +43,7 @@ REDACT_DEFAULTS = {"entities": ["PER"], "min_score": 0.85}
 NER_LABELS = ("O", "B-MISC", "I-MISC", "B-PER", "I-PER", "B-ORG", "I-ORG", "B-LOC", "I-LOC")
 # Default ONNX directories, each holding the tokenizer.json and model.onnx that scripts/fetch_model.py writes.
 MODEL_DIRECTORIES = ("rerank", "embed", "redact", "redact-uncased", "classify")
-# The id2label order in config.json of cardiffnlp/twitter-roberta-base-sentiment-latest and of its pinned conversion;
+# The id2label order in config.json of cardiffnlp/twitter-roberta-base-sentiment-latest and of its pinned export;
 # the smoke tests fail loudly if a re-pinned model changes it.
 CLASSIFY_LABELS = ("negative", "neutral", "positive")
 # Texts per forward pass. One at a time keeps peak memory that of a single 512-token text whatever the batch, pads

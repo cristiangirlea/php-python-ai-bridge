@@ -1061,13 +1061,13 @@ class ClassifyOnnxTests(unittest.TestCase):
         return result, tokenizer, session
 
     def test_the_label_order_is_the_pinned_model_s_id2label(self):
-        # config.json of both pinned repositories: {"0": "negative", "1": "neutral", "2": "positive"}.
+        # config.json of the authors' repository and of the export: {"0": "negative", "1": "neutral", "2": "positive"}.
         self.assertEqual(tasks.CLASSIFY_LABELS, ("negative", "neutral", "positive"))
 
     def test_each_text_takes_the_label_of_its_largest_logit_in_input_order(self):
         result, _, _ = self.classify(["a", "abc", "ab", "abc"])
         self.assertEqual(list(result), ["model", "results"])
-        self.assertEqual(result["model"], "Xenova/twitter-roberta-base-sentiment-latest:int8")
+        self.assertEqual(result["model"], "cristiangirlea/twitter-roberta-base-sentiment-latest-onnx-int8:int8")
         self.assertEqual([entry["label"] for entry in result["results"]], ["negative", "positive", "neutral", "positive"])
         self.assertEqual([list(entry) for entry in result["results"]], [["label", "score"]] * 4)
 

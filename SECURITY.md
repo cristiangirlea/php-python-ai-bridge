@@ -26,7 +26,8 @@ attacker gains. Do not include real personal data or credentials in the report.
 
 - CodeQL scans Python and GitHub Actions on every pull request and push to `main`, and weekly.
 - Dependabot alerts have automatic security updates enabled; version updates for Actions, pip and Composer run weekly.
-- `pip-audit` and `composer audit` check the dependency locks in the weekly `audit` job of `model-smoke.yml`.
+- `pip-audit` and `composer audit` check the service's dependency locks in the weekly `audit` job of `model-smoke.yml`. The lock of the
+  maintainer's model export, `scripts/export-classify.lock`, is not among them.
 - Secret scanning with push protection checks for supported secrets.
 - OpenSSF Scorecard runs weekly, on pushes to `main` and on manual dispatch; ruleset changes are picked up by the weekly run.
 

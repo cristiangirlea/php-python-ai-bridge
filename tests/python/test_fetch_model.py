@@ -46,18 +46,13 @@ class PinTests(unittest.TestCase):
         self.assertEqual(pin["files"]["onnx/model_int8.onnx"], "model.onnx")
         self.assertEqual(pin["license"], fetch_model.MODELS["redact"]["license"])
 
-    def test_the_classifier_is_the_pinned_int8_conversion_and_names_the_weights_licence(self):
+    def test_the_classifier_is_the_project_s_own_export_under_the_weights_licence(self):
         pin = fetch_model.MODELS["classify"]
-        self.assertEqual(pin["repository"], "Xenova/twitter-roberta-base-sentiment-latest")
-        self.assertEqual(pin["revision"], "f3ec4d0925f90c3ca7ee7814f52d6ee7cf180445")
-        self.assertEqual(pin["files"], {"config.json": "config.json", "tokenizer.json": "tokenizer.json",
-                                        "onnx/model_quantized.onnx": "model.onnx"})
-        self.assertEqual(pin["hashes"]["model.onnx"], "046f7e4cc46b399558fa9b2de966f6b0d42c69e4b01f582bfb4099b01a0bb5d7")
-        self.assertEqual(pin["hashes"]["config.json"], "cdf2b36e0066bd9996e3b9fb3f7c095dc656a0e62c6e3a7327d4ff5541e55b51")
-        # The manifest prints this beside the conversion's repository, so the value itself says whose licence it is.
-        self.assertEqual(pin["license"], "CC-BY-4.0 (the original weights; the conversion's card states none)")
-        # Every other pin's licence is a bare identifier: only this one is not the fetched repository's own.
-        self.assertEqual([name for name, other in fetch_model.MODELS.items() if " " in other["license"]], ["classify"])
+        self.assertEqual(pin["repository"], "cristiangirlea/twitter-roberta-base-sentiment-latest-onnx-int8")
+        self.assertEqual(pin["revision"], "82e02600021bb900ed552b53455137a97fb259c5")
+        self.assertEqual(pin["files"], {name: name for name in ("config.json", "tokenizer.json", "model.onnx")})
+        self.assertEqual(pin["hashes"]["model.onnx"], "90e064bdee2dcff9bfe870b2d95a83e447ebb278598140847dbba6253698f14e")
+        self.assertEqual(pin["license"], "CC-BY-4.0")
         self.assertIn("classify", tasks.MODEL_DIRECTORIES)
         self.assertEqual(tasks.MODEL_NAMES["onnx"]["classify"], pin["repository"] + ":int8")
 
@@ -192,6 +187,17 @@ class FetchWriteTests(unittest.TestCase):
         (self.root / "task").symlink_to(self.outside, target_is_directory=True)
         with self.assertRaises(ValueError):
             fetch_model.fetch("task", SPEC)
+        self.assert_nothing_outside()
+
+    def test_another_root_takes_the_files_under_the_same_rules(self):
+        other = self.root.parent / "other"
+        other.mkdir()
+        fetch_model.fetch("task", SPEC, other)
+        self.assertEqual((other / "task" / "model.onnx").read_bytes(), PAYLOAD)
+        self.assertEqual(list(self.root.iterdir()), [])
+        (other / "linked").symlink_to(self.outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            fetch_model.fetch("linked", SPEC, other)
         self.assert_nothing_outside()
 
     def test_a_root_that_is_a_link_is_refused(self):

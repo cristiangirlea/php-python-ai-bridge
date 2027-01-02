@@ -492,6 +492,36 @@ services:
       - -ec
       - 'python -m pip download --require-hashes --only-binary=:all: --dest /cache/wheels -r requirements-model.lock && python scripts/fetch_model.py'
 
+  # Maintainers only: makes the classify model's files from its authors' weights, into .cache/export/classify.
+  classify-exporter:
+    <<: *python
+    profiles: [model-export]
+    network_mode: bridge
+    cpus: 4
+    mem_limit: 8192m
+    tmpfs:
+      # pip unpacks here before it moves the packages to /deps.
+      - /tmp:rw,noexec,nosuid,size=2048m,uid=65532,gid=65532
+      - /deps:rw,exec,nosuid,size=2048m,uid=65532,gid=65532
+    volumes:
+      # Not the whole checkout: this runs many third-party packages with network, and the checkout holds .env, .git
+      # and the models the worker loads.
+      - ../scripts:/work/scripts:ro
+      - ../worker:/work/worker:ro
+      - ../tests:/work/tests:ro
+      - ../.cache/export:/cache/export
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: /deps
+      HOME: /tmp
+      EXPORT_DIR: /cache/export/classify
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_CACHE_DIR: "1"
+    command:
+      - sh
+      - -ec
+      - 'python -m pip install -q --require-hashes --no-compile --only-binary=:all: --target /deps -r scripts/export-classify.lock && exec python scripts/export_classify.py'
+
   model-worker: &model-worker
     <<: *python
     profiles: [model]
